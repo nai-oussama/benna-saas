@@ -2,6 +2,8 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
 import { AuthModule } from './auth/auth.module';
+import { CartModule } from './cart/cart.module';
+import { CategoriesModule } from './categories/categories.module';
 import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
@@ -10,6 +12,8 @@ import configuration from './config/configuration';
 import { envValidationSchema } from './config/env.validation';
 import { PrismaModule } from './database';
 import { HealthModule } from './health/health.module';
+import { MenuItemsModule } from './menu-items/menu-items.module';
+import { MenuModule } from './menu/menu.module';
 import { QrModule } from './qr/qr.module';
 import { RestaurantsModule } from './restaurants/restaurants.module';
 import { TablesModule } from './tables/tables.module';
@@ -34,8 +38,12 @@ import { UsersModule } from './users/users.module';
     RestaurantsModule,
     TablesModule,
     QrModule,
-    // Further feature modules (Menu, Order, ...) are added here one at a
-    // time as they're built.
+    CategoriesModule,
+    MenuItemsModule,
+    MenuModule,
+    CartModule,
+    // Further feature modules (Order, ...) are added here one at a time
+    // as they're built.
   ],
   providers: [
     {

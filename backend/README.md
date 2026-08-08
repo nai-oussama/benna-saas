@@ -3,10 +3,10 @@
 Multi-tenant restaurant ordering platform API, built with NestJS, Prisma, and
 PostgreSQL.
 
-> **Status**: Phase 1 complete — staff authentication, Restaurant/Table
-> CRUD (with QR tokens), and the QR scan → customer session flow. Further
-> business modules (Menu, Order, etc.) are not implemented yet — see
-> [Project Status](#project-status) below.
+> **Status**: Phase 1 and Phase 2 complete — staff auth, Restaurant/Table
+> CRUD, QR scan → customer session, Category/Menu CRUD, and the customer
+> menu-browsing + cart flow. Order placement (Phase 3) is not implemented
+> yet — see [Project Status](#project-status) below.
 
 ---
 
@@ -70,8 +70,9 @@ docker compose -f docker-compose.dev.yml up -d
 npm run prisma:migrate:dev
 ```
 
-Creates and applies the initial migration for the Phase 0 core schema
-(`Restaurant`, `Table`, `User`).
+Creates and applies migrations for the current schema (`Restaurant`,
+`Table`, `User` from Phase 0; `Category`, `MenuItem`, `CartItem` from
+Phase 2).
 
 > **Prisma 7 note**: the connection URL is no longer set in
 > `prisma/schema.prisma` — the CLI (`migrate`, `studio`, `db pull`) reads
@@ -184,10 +185,32 @@ src/
 │   ├── qr.controller.ts        POST /qr/:qrToken/scan
 │   └── qr.service.ts           Resolves Table+Restaurant by qrToken,
 │                               signs a fresh per-scan session
+├── categories/                Category CRUD, nested under a restaurant
+│   ├── dto/                    Create/UpdateCategoryDto
+│   ├── categories.controller.ts  /restaurants/:restaurantId/categories[/...]
+│   └── categories.service.ts   Duplicate name -> 409; delete blocked (409)
+│                               while active menu items still reference it
+├── menu-items/                 Staff-facing MenuItem CRUD
+│   ├── dto/                    Create/UpdateMenuItemDto (no deletedAt —
+│   │                            soft delete only via the DELETE endpoint)
+│   ├── menu-items.controller.ts  /restaurants/:restaurantId/menu-items[/...]
+│   └── menu-items.service.ts   Soft delete, availability toggle via PATCH,
+│                               categoryId re-validated against restaurantId
+├── menu/                       Customer-facing menu browsing (read-only)
+│   ├── menu.controller.ts      GET /menu — CustomerSessionGuard, not JWT
+│   └── menu.service.ts         Available+non-deleted items only, grouped
+│                               by category, optional ?search=
+├── cart/                       Customer-facing cart
+│   ├── dto/                    Add/UpdateCartItemDto
+│   ├── cart.controller.ts      GET/POST /cart, PATCH/DELETE /cart/items/:id
+│   └── cart.service.ts         Session-scoped; Decimal-safe totals; upserts
+│                               on (session, menuItem) to dedupe re-adds
 ├── common/                   Cross-cutting concerns shared by all modules
-│   ├── decorators/            Public(), Roles(), CurrentUser()
+│   ├── decorators/            Public(), Roles(), CurrentUser(),
+│   │                          CurrentCustomerSession()
 │   ├── filters/                AllExceptionsFilter — global error handling
-│   ├── guards/                 JwtAuthGuard, RolesGuard (both global)
+│   ├── guards/                 JwtAuthGuard, RolesGuard (both global, staff);
+│   │                           CustomerSessionGuard (local, customer-facing)
 │   ├── interceptors/           TransformInterceptor — response envelope
 │   └── utils/
 │       ├── password.util.ts    bcryptjs hash/compare
@@ -208,9 +231,9 @@ src/
 └── main.ts                   Bootstrap: security, CORS, validation, versioning
 
 prisma/
-├── schema.prisma             Restaurant, Table, User + StaffRole/TableStatus
-│                             enums (Phase 0 core) — further models added
-│                             one entity at a time, as each is approved
+├── schema.prisma             Restaurant, Table, User (Phase 0) + Category,
+│                             MenuItem, CartItem (Phase 2) — further models
+│                             added one entity at a time, as each is approved
 └── seed.ts                   Bootstraps demo restaurant + staff accounts
                                (no self-service signup exists — see below)
 
@@ -224,6 +247,13 @@ test/
 │                                 Kitchen Staff) for Table CRUD
 ├── qr.e2e-spec.ts                QR scan: cookie issuance, session decode,
 │                                 old-token-invalidated-on-regenerate
+├── categories.e2e-spec.ts        Same tenant/role pattern for Category
+│                                 CRUD, plus the "409 while items exist" rule
+├── menu-items.e2e-spec.ts        Same for MenuItem CRUD, plus soft-delete
+│                                 and availability-toggle behavior
+├── customer-menu-cart.e2e-spec.ts  Full customer flow: scan -> browse
+│                                    menu -> cart; cross-restaurant and
+│                                    cross-session isolation
 └── utils/
     ├── test-app.ts               Shared e2e bootstrap (mirrors main.ts)
     └── tenant-fixtures.ts        Two-tenant seed/teardown, real login
@@ -231,9 +261,9 @@ test/
                                   multi-role-per-tenant test scenarios
 ```
 
-Business/feature modules (Menu, Order, ...) will each get their own
-folder under `src/` following the same pattern as `restaurants/`/`tables/`:
-a module, controller, service, DTOs, and (where relevant) role/tenant
+Business/feature modules (Order, ...) will each get their own folder
+under `src/` following the same pattern as `restaurants/`/`tables/`: a
+module, controller, service, DTOs, and (where relevant) role/tenant
 checks — added incrementally, one at a time, per the phased plan.
 
 ---
@@ -282,10 +312,11 @@ Model" in `PROJECT_REQUIREMENTS.md`.
 - Every other route requires `Authorization: Bearer <token>` **by default**
   — auth is deny-by-default globally (`JwtAuthGuard` is registered as an
   `APP_GUARD`), not opt-in per route. Use `@Public()` on a route to allow
-  unauthenticated access (used today by `/auth/login`, `/health`, and
-  `POST /qr/:qrToken/scan`; Phase 2's customer-facing menu/cart endpoints
-  will use it too — they authenticate via the customer session cookie
-  instead, a completely separate mechanism from this staff JWT).
+  unauthenticated access (used by `/auth/login`, `/health`,
+  `POST /qr/:qrToken/scan`, and the customer-facing `/menu` and `/cart`
+  endpoints — the latter two authenticate via the customer session
+  cookie instead, via `CustomerSessionGuard`, a completely separate
+  mechanism from this staff JWT; see "QR Scan & Customer Session").
 - `@Roles(StaffRole.MANAGER, StaffRole.OWNER)` on top of that restricts a
   route to specific roles (`RolesGuard`, also global) — the hardcoded
   per-role check described in "Role Enforcement (MVP)", not a dynamic
@@ -383,10 +414,73 @@ for the full rationale.
 - Expiry: `CUSTOMER_SESSION_TTL_SECONDS` (default 14400 = 4h — "a
   reasonable expiry ... covering a typical dining session"), used as both
   the JWT `expiresIn` and the cookie `maxAge`.
-- **Not yet built**: anything that *reads* this cookie back (Phase 2's
-  cart, Phase 3's order-status lookups scoped to the originating session).
-  `CustomerSessionService.verify()` exists and is unit-tested, ready for
-  those phases to call — this slice only issues the cookie.
+- The cookie is now read back by `CustomerSessionGuard` (see "Customer
+  Menu & Cart" below), which every `/menu` and `/cart` route requires.
+  Phase 3's order-status lookups will use the same guard/`sessionId`.
+
+---
+
+## Categories
+
+Staff-facing, nested under the owning restaurant — same tenant-scoping
+pattern as Tables (`{ id, restaurantId }` filtered together, 404 not 403
+on mismatch).
+
+| Endpoint | Roles | Notes |
+|---|---|---|
+| `POST .../categories` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | Omit `displayOrder` to append at the end of the restaurant's current list. Duplicate `name` → `409`. |
+| `GET .../categories` / `.../categories/:id` | any authenticated staff | Shows every category regardless of contents — unlike the customer-facing menu view, which hides empty ones. |
+| `PATCH .../categories/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `name` and/or `displayOrder`. No dedicated reorder endpoint — a drag-and-drop UI just PATCHes each affected category. |
+| `DELETE .../categories/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `409` if the category still has active (non-soft-deleted) menu items — move or delete them first. `onDelete: Restrict` in the schema is the DB-level backstop. |
+
+---
+
+## Menu Items (staff)
+
+Staff-facing CRUD, nested under the owning restaurant. The customer-facing
+browsing view is separate — see "Customer Menu & Cart" below.
+
+| Endpoint | Roles | Notes |
+|---|---|---|
+| `POST .../menu-items` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `categoryId` is re-validated to belong to the same restaurant (404 if not — a category ID copied from elsewhere must fail like a nonexistent one). `price` is a JSON number, stored as `Decimal(10,2)`. |
+| `GET .../menu-items` / `.../menu-items/:id` | any authenticated staff | Excludes soft-deleted items — they behave like "not found" for staff use even though the row survives in the DB. |
+| `PATCH .../menu-items/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | Includes the **availability toggle** — no separate endpoint, just `{ available: false }`. Changing `categoryId` is re-validated the same way as create. |
+| `DELETE .../menu-items/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | **Soft delete** (`deletedAt`), never a hard delete — Phase 3 `OrderItem`s need to resolve a since-removed item's name/price for historical order display. |
+
+Item variants/modifiers (size, extras, spice level) and image *upload*
+are both out of scope for this backend slice — `imageUrl` is a plain
+string field (same precedent as `Restaurant.logoUrl`); actual
+Cloudinary integration is a frontend concern.
+
+---
+
+## Customer Menu & Cart
+
+The customer-facing counterpart to Categories/Menu Items — "View menu,
+Search menu, Browse categories, Add items to cart, Remove items,
+Increase/decrease quantity" from the Customer permission list. Both
+controllers are `@Public()` (bypassing the staff `JwtAuthGuard`) and
+protected instead by **`CustomerSessionGuard`**, applied locally, which
+reads/verifies the `customer_session` cookie and attaches the payload as
+`request.customerSession` (pulled via `@CurrentCustomerSession()`). A
+request with no valid session cookie gets a `401` — the same generic
+message whether the cookie is missing, malformed, tampered with, or
+merely expired.
+
+**`GET /api/v1/menu`** — categories (in `displayOrder`) with their
+available, non-deleted items, scoped to the session's own restaurant.
+Categories with no matching items are hidden entirely. Optional
+`?search=` does a case-insensitive substring match on item name/description.
+
+**Cart** (`/api/v1/cart`) — no separate "Cart" resource; the cart *is*
+the set of `CartItem` rows for the session's `sessionId`:
+
+| Endpoint | Notes |
+|---|---|
+| `GET /cart` | Returns `{ items, totalPrice, itemCount }`. Prices are always **live** `MenuItem.price` — snapshotting only happens at order creation (Phase 3), the cart is not yet a commitment. Every total is computed with `Prisma.Decimal` arithmetic (`.times()`/`.plus()`), never native `+`/`*`, to avoid floating-point currency errors. An item that's since gone unavailable or been removed from the menu stays in the response with `available: false` rather than silently vanishing — Phase 3's order placement is what actually rejects on that. |
+| `POST /cart/items` | `{ menuItemId, quantity?, notes? }`. The `menuItemId` is validated to belong to the session's own restaurant (404 if not — mirrors the same non-disclosure principle as staff tenant-scoping) and to be currently available (`409` if not). Adding an item already in the cart **increments** its quantity (`@@unique([customerSessionId, menuItemId])`) rather than duplicating the line; omitting `notes` on a re-add preserves the existing notes instead of blanking them. |
+| `PATCH /cart/items/:id` | `{ quantity?, notes? }` — sets an absolute value (unlike POST's increment). Only affects the caller's own session's item (`404` for another session's item, mirroring tenant-scoping but keyed by `sessionId`). |
+| `DELETE /cart/items/:id` | Removes the line entirely. |
 
 ---
 
@@ -404,12 +498,20 @@ an afterthought.
 is the shared enforcement point: `SYSTEM_ADMIN` is exempt, everyone else
 gets `NotFoundException` (never `ForbiddenException`) on a mismatch —
 confirming a resource exists in a restaurant you don't belong to is
-itself an information leak. `test/restaurants.e2e-spec.ts` and
-`test/tables.e2e-spec.ts` are concrete instances of the mandatory
+itself an information leak. `test/restaurants.e2e-spec.ts`,
+`test/tables.e2e-spec.ts`, `test/categories.e2e-spec.ts`, and
+`test/menu-items.e2e-spec.ts` are concrete instances of the mandatory
 HTTP-level cross-tenant test (`PROJECT_REQUIREMENTS.md`'s "Manager A's
 JWT cannot fetch Restaurant B's ... even by guessing IDs"); every future
 feature module should add its own version rather than relying solely on
 the Phase 0 baseline suite.
+
+The customer-facing side (Cart) has the same discipline applied to a
+different key: `CartService` scopes every query by `customerSessionId`
+instead of `restaurantId`, and separately validates a `menuItemId` against
+the session's own `restaurantId` before allowing it into that cart — see
+`test/customer-menu-cart.e2e-spec.ts`'s cross-restaurant and
+cross-session isolation tests.
 
 ---
 
@@ -431,7 +533,11 @@ plan. So far:
 - ✅ Table CRUD (`src/tables/`) with QR token generation/regeneration
 - ✅ QR scan endpoint + customer session cookie (`src/qr/`,
       `src/customer-session/`) — **Phase 1 complete**
-- ⬜ Phase 2: Categories, Menu, Cart
+- ✅ Category CRUD (`src/categories/`) — display order, 409-if-still-has-items delete guard
+- ✅ Menu Item CRUD (`src/menu-items/`) — soft delete, availability toggle, Decimal pricing
+- ✅ Customer menu browsing + cart (`src/menu/`, `src/cart/`,
+      `CustomerSessionGuard`) — **Phase 2 complete**
+- ⬜ Phase 3: Orders, Kitchen Dashboard, Realtime Updates
 
 See `PROJECT_REQUIREMENTS.md` for the full phased roadmap.
 

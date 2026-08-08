@@ -61,8 +61,11 @@ model Restaurant {
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
-  tables Table[]
-  users  User[]
+  tables     Table[]
+  users      User[]
+  categories Category[]
+  menuItems  MenuItem[]
+  cartItems  CartItem[]
 
   @@map("restaurants")
 }
@@ -110,4 +113,86 @@ model User {
 
   @@index([restaurantId])
   @@map("users")
+}
+
+model Category {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  name         String
+  // Client-assigned ordering (e.g. drag-and-drop reordering PATCHes each
+  // affected category's value) — no dedicated reorder endpoint for MVP.
+  displayOrder Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  menuItems MenuItem[]
+
+  // Two categories named "Drinks" for the same restaurant would just be
+  // confusing in a staff UI — same rationale as Table.tableNumber.
+  @@unique([restaurantId, name])
+  @@index([restaurantId])
+  @@map("categories")
+}
+
+model MenuItem {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  categoryId   String
+  // Restrict, not Cascade: deleting a category that still has menu items
+  // would either hard-delete them (breaking the soft-delete guarantee
+  // below) or silently orphan them. The service layer gives a friendly
+  // 409 before ever reaching this DB-level backstop.
+  category     Category   @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+
+  name        String
+  description String?
+  // Decimal, not Float — currency must never be subject to floating-point
+  // rounding error, in display or in the Cart/Order totals computed from it.
+  price       Decimal   @db.Decimal(10, 2)
+  imageUrl    String?
+  available   Boolean   @default(true)
+  // Soft delete: the row survives so historical OrderItems (Phase 3) can
+  // still show the name/price of an item later removed from the menu —
+  // see "Menu Items" in PROJECT_REQUIREMENTS.md. Never hard-deleted.
+  deletedAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  cartItems CartItem[]
+
+  @@index([restaurantId])
+  @@index([categoryId])
+  @@map("menu_items")
+}
+
+// No separate "Cart" table — the cart IS the set of CartItem rows for a
+// given customerSessionId (from the QR-scan session cookie; see
+// CustomerSessionService). Stateless by design: nothing here is keyed by
+// restaurant+table directly, only by the session that scanned in.
+model CartItem {
+  id                String     @id @default(uuid())
+  customerSessionId String
+  restaurantId      String
+  // Denormalized purely so "does this item belong to my restaurant" is a
+  // plain column check, not a join, when validating an add-to-cart call
+  // against a menu item ID a customer could otherwise guess cross-tenant.
+  restaurant        Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  menuItemId        String
+  menuItem          MenuItem   @relation(fields: [menuItemId], references: [id], onDelete: Cascade)
+
+  quantity Int     @default(1)
+  notes    String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Adding an already-in-cart item again increases its quantity rather
+  // than creating a second row for the same (session, item) pair.
+  @@unique([customerSessionId, menuItemId])
+  @@index([customerSessionId])
+  @@map("cart_items")
 }

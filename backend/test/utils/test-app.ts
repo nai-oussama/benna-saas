@@ -4,15 +4,16 @@ import {
   VersioningType,
 } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
+import cookieParser from 'cookie-parser';
 import { App } from 'supertest/types';
 import { AppModule } from '../../src/app.module';
 
 /**
  * Mirrors the request-handling parts of main.ts's bootstrap() (global
- * prefix, versioning, DTO validation) so e2e tests exercise the same
- * routing/validation behavior real clients hit — without the
- * process-level concerns (helmet, compression, actually listening on a
- * port) that don't matter for supertest.
+ * prefix, versioning, DTO validation, cookie parsing) so e2e tests
+ * exercise the same routing/validation behavior real clients hit —
+ * without the process-level concerns (helmet, compression, actually
+ * listening on a port) that don't matter for supertest.
  */
 export async function createTestApp(): Promise<INestApplication<App>> {
   const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -21,6 +22,7 @@ export async function createTestApp(): Promise<INestApplication<App>> {
 
   const app = moduleFixture.createNestApplication();
 
+  app.use(cookieParser());
   app.useGlobalPipes(
     new ValidationPipe({
       whitelist: true,

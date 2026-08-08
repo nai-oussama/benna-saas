@@ -2,6 +2,7 @@ import { Logger, ValidationPipe, VersioningType } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
 import compression from 'compression';
+import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { AppModule } from './app.module';
 import { AppConfig } from './config/configuration';
@@ -28,6 +29,12 @@ async function bootstrap(): Promise<void> {
   // Response compression — meaningful bandwidth savings on JSON payloads
   // at near-zero cost.
   app.use(compression());
+
+  // No signing secret here: the customer session cookie's *value* is
+  // already a self-verifying JWT (see CustomerSessionService), so
+  // cookie-parser only needs to split the Cookie header into req.cookies
+  // — an extra HMAC layer on top would be redundant.
+  app.use(cookieParser());
 
   // CORS: origin is environment-driven, never hardcoded, per the
   // "no hardcoded values" project requirement. Tighten CORS_ORIGIN to
