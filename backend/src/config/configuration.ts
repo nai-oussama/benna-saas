@@ -24,6 +24,10 @@ export interface AppConfig {
     secret: string;
     expiresIn: string;
   };
+  customerSession: {
+    secret: string;
+    ttlSeconds: number;
+  };
 }
 
 export default (): AppConfig => ({
@@ -43,5 +47,12 @@ export default (): AppConfig => ({
   jwt: {
     secret: process.env.JWT_SECRET ?? '',
     expiresIn: process.env.JWT_EXPIRES_IN ?? '12h',
+  },
+  customerSession: {
+    secret: process.env.CUSTOMER_SESSION_SECRET ?? '',
+    ttlSeconds: parseInt(
+      process.env.CUSTOMER_SESSION_TTL_SECONDS ?? '14400',
+      10,
+    ),
   },
 });

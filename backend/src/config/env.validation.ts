@@ -39,4 +39,17 @@ export const envValidationSchema = Joi.object({
   // A staff shift-length default, not a security-critical value — MVP
   // uses a single access token, no refresh token flow.
   JWT_EXPIRES_IN: Joi.string().default('12h'),
+
+  // Customer session (QR scan). Deliberately a separate secret from
+  // JWT_SECRET — staff auth and anonymous customer sessions are different
+  // trust boundaries and should be rotatable independently.
+  CUSTOMER_SESSION_SECRET: Joi.string().min(32).required().messages({
+    'any.required':
+      'CUSTOMER_SESSION_SECRET is required (use a long, random value)',
+    'string.min': 'CUSTOMER_SESSION_SECRET must be at least 32 characters',
+  }),
+  // Seconds, not a duration string — used directly as both the JWT
+  // `expiresIn` and the cookie `maxAge` (ms = this * 1000). Default 4h:
+  // "a reasonable expiry ... covering a typical dining session".
+  CUSTOMER_SESSION_TTL_SECONDS: Joi.number().default(14400),
 });

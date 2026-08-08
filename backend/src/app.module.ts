@@ -10,6 +10,7 @@ import configuration from './config/configuration';
 import { envValidationSchema } from './config/env.validation';
 import { PrismaModule } from './database';
 import { HealthModule } from './health/health.module';
+import { QrModule } from './qr/qr.module';
 import { RestaurantsModule } from './restaurants/restaurants.module';
 import { TablesModule } from './tables/tables.module';
 import { UsersModule } from './users/users.module';
@@ -32,6 +33,7 @@ import { UsersModule } from './users/users.module';
     AuthModule,
     RestaurantsModule,
     TablesModule,
+    QrModule,
     // Further feature modules (Menu, Order, ...) are added here one at a
     // time as they're built.
   ],

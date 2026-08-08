@@ -3,9 +3,9 @@
 Multi-tenant restaurant ordering platform API, built with NestJS, Prisma, and
 PostgreSQL.
 
-> **Status**: Foundational scaffold + staff authentication + Restaurant
-> and Table CRUD (with QR token generation). Further business modules
-> (Menu, Order, etc.) are not implemented yet — see
+> **Status**: Phase 1 complete — staff authentication, Restaurant/Table
+> CRUD (with QR tokens), and the QR scan → customer session flow. Further
+> business modules (Menu, Order, etc.) are not implemented yet — see
 > [Project Status](#project-status) below.
 
 ---
@@ -176,6 +176,14 @@ src/
 │   ├── tables.service.ts       Double-scoped {id, restaurantId} lookups,
 │   │                           duplicate tableNumber -> 409 not 500
 │   └── tables.module.ts
+├── customer-session/          Signs/verifies the QR-scan session token
+│   └── customer-session.service.ts  Separate secret from staff JWT_SECRET;
+│                                     also owns the session cookie's name
+│                                     and options (httpOnly/secure/sameSite)
+├── qr/                        Public QR-scan endpoint (no staff auth)
+│   ├── qr.controller.ts        POST /qr/:qrToken/scan
+│   └── qr.service.ts           Resolves Table+Restaurant by qrToken,
+│                               signs a fresh per-scan session
 ├── common/                   Cross-cutting concerns shared by all modules
 │   ├── decorators/            Public(), Roles(), CurrentUser()
 │   ├── filters/                AllExceptionsFilter — global error handling
@@ -214,6 +222,8 @@ test/
 │                                 Restaurant CRUD (extends the baseline)
 ├── tables.e2e-spec.ts            Same, plus role coverage (Manager vs.
 │                                 Kitchen Staff) for Table CRUD
+├── qr.e2e-spec.ts                QR scan: cookie issuance, session decode,
+│                                 old-token-invalidated-on-regenerate
 └── utils/
     ├── test-app.ts               Shared e2e bootstrap (mirrors main.ts)
     └── tenant-fixtures.ts        Two-tenant seed/teardown, real login
@@ -272,8 +282,10 @@ Model" in `PROJECT_REQUIREMENTS.md`.
 - Every other route requires `Authorization: Bearer <token>` **by default**
   — auth is deny-by-default globally (`JwtAuthGuard` is registered as an
   `APP_GUARD`), not opt-in per route. Use `@Public()` on a route to allow
-  unauthenticated access (used today by `/auth/login` and `/health`; the
-  Phase 1 QR-scan and Phase 2 customer-facing endpoints will use it too).
+  unauthenticated access (used today by `/auth/login`, `/health`, and
+  `POST /qr/:qrToken/scan`; Phase 2's customer-facing menu/cart endpoints
+  will use it too — they authenticate via the customer session cookie
+  instead, a completely separate mechanism from this staff JWT).
 - `@Roles(StaffRole.MANAGER, StaffRole.OWNER)` on top of that restricts a
   route to specific roles (`RolesGuard`, also global) — the hardcoded
   per-role check described in "Role Enforcement (MVP)", not a dynamic
@@ -326,12 +338,55 @@ restaurantId after" — so even a bug in the controller-level
 | `DELETE .../tables/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | |
 | `POST .../tables/:id/regenerate-qr` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | Replaces `qrToken` outright — the old value stops resolving immediately since lookups are by exact match (see "QR Token Security"). No rotation history is kept. |
 
-**Not in this slice**: rendering an actual QR-code image, and the QR
-*scan* endpoint that resolves a token to a Restaurant + Table and starts
-a customer session — both are the next Phase 1 piece. "QR token
-generation" here means generating and rotating the underlying security
-token; turning it into a scannable image/URL is a frontend concern once
-the scan route exists.
+"QR token generation" here means generating/rotating the underlying
+security token (a UUID v4). Rendering it as an actual scannable QR-code
+*image* is a frontend concern — the frontend builds a URL like
+`https://app.example.com/t/:qrToken`, renders that as a QR image, and
+calls the scan endpoint below once a customer's camera opens it.
+
+---
+
+## QR Scan & Customer Session
+
+The customer-facing half of "QR Flow" — scanning a table's code resolves
+Restaurant + Table with **no restaurant-selection screen** and **no staff
+auth involved**. See "Customer Session Model" in `PROJECT_REQUIREMENTS.md`
+for the full rationale.
+
+- `POST /api/v1/qr/:qrToken/scan` — `@Public()`. Looks up the table by
+  exact `qrToken` match, then:
+  - Sets an HttpOnly session cookie (`customer_session`) whose value is a
+    JWT signed with **`CUSTOMER_SESSION_SECRET`** — a secret deliberately
+    separate from staff `JWT_SECRET`, since staff and anonymous customers
+    are different trust boundaries that should be rotatable independently.
+  - Returns `{ restaurant: {...}, table: {...} }` in the JSON body. The
+    token itself is never in the body — only in the HttpOnly cookie,
+    unreadable from JS (mitigates XSS token theft, per the doc's stated
+    rationale for cookies over a client-stored JWT).
+  - A token that never existed and one that was rotated away by
+    `regenerate-qr` fail **identically** — both a plain 404 with "This QR
+    code is no longer valid. Please ask staff for a new one." A lookup by
+    exact match can't tell the two apart, which is the point: nothing
+    about the response should confirm an old token used to be valid.
+- The cookie payload is `{ sessionId, restaurantId, tableId }`.
+  `sessionId` is a fresh UUID **per scan** — not derived from
+  restaurant/table — so two customers at the same table get independent
+  sessions. Phase 2's cart and Phase 3's orders will key off this
+  `sessionId`, not off `restaurantId`/`tableId` directly.
+- Cookie flags: `httpOnly: true` always; `secure`/`sameSite` depend on
+  `NODE_ENV`. Production uses `secure: true, sameSite: 'none'` — required
+  for the frontend/backend-on-different-domains topology in "Suggested
+  Tech Stack" (Vercel + Railway), since browsers only honor `SameSite=None`
+  alongside `Secure`. Local dev over plain HTTP uses `secure: false,
+  sameSite: 'lax'`, since a `Secure` cookie would silently never be set
+  over HTTP.
+- Expiry: `CUSTOMER_SESSION_TTL_SECONDS` (default 14400 = 4h — "a
+  reasonable expiry ... covering a typical dining session"), used as both
+  the JWT `expiresIn` and the cookie `maxAge`.
+- **Not yet built**: anything that *reads* this cookie back (Phase 2's
+  cart, Phase 3's order-status lookups scoped to the originating session).
+  `CustomerSessionService.verify()` exists and is unit-tested, ready for
+  those phases to call — this slice only issues the cookie.
 
 ---
 
@@ -374,11 +429,20 @@ plan. So far:
 - ✅ Staff email/password authentication (JWT, global guards, seed script)
 - ✅ Restaurant CRUD (`src/restaurants/`) with role + tenant-scoping rules
 - ✅ Table CRUD (`src/tables/`) with QR token generation/regeneration
-- ⬜ QR scan endpoint (resolves token → Restaurant + Table, starts a
-      customer session) — the remaining Phase 1 item
-- ⬜ Further feature modules (Menu, Order, ...) — CRUD, guards, DTOs
+- ✅ QR scan endpoint + customer session cookie (`src/qr/`,
+      `src/customer-session/`) — **Phase 1 complete**
+- ⬜ Phase 2: Categories, Menu, Cart
 
 See `PROJECT_REQUIREMENTS.md` for the full phased roadmap.
+
+**Known gap carried forward**: `THROTTLE_TTL_MS`/`THROTTLE_LIMIT` have
+been sitting in config since Phase 0 but nothing wires them up yet — the
+"Minimum Security Baseline for MVP" calls for rate limiting on public,
+unauthenticated customer-facing endpoints, and `/qr/:qrToken/scan` is now
+the first one that exists. Worth doing as its own focused pass (adding
+`@nestjs/throttler` as a global guard) rather than bundled into a feature
+slice, but it shouldn't be deferred much longer now that there's a real
+public endpoint to protect.
 
 ---
 
