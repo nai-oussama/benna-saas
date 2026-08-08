@@ -1,0 +1,113 @@
+// Restaurant SaaS - Prisma Schema
+//
+// Entity models are added one at a time, by design, as each entity's
+// design is finalized and approved. Phase 0 introduces the foundational
+// tenant model (Restaurant), the staff identity/role model (User, Role),
+// and Table — every other tenant-scoped model added in later phases
+// carries a mandatory restaurantId back to Restaurant.
+//
+// See documentation/database/ for the approved design of each entity before
+// it is modeled here. See PROJECT_REQUIREMENTS.md ("Multi-Tenant Isolation
+// Strategy") for why restaurantId is enforced at the application layer,
+// not via Postgres Row-Level Security, for MVP.
+//
+// Prisma 7: the connection URL is no longer set here. The CLI (migrate,
+// studio, db pull) reads it from `prisma.config.ts`; PrismaClient at
+// runtime takes it via an explicit driver adapter — see
+// src/database/prisma.service.ts.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// -----------------------------------------------------------------------
+// Enums
+// -----------------------------------------------------------------------
+
+// Staff role, enforced via NestJS route guards (hardcoded per-role checks,
+// not a dynamic permission engine — see "Role Enforcement (MVP)").
+// SYSTEM_ADMIN is the only role not scoped to a single restaurant.
+enum StaffRole {
+  KITCHEN_STAFF
+  MANAGER
+  OWNER
+  SYSTEM_ADMIN
+}
+
+// Derived from whether the table has an active (non-terminal) order —
+// set by the order lifecycle in Phase 3, never toggled directly by staff.
+enum TableStatus {
+  FREE
+  OCCUPIED
+}
+
+// -----------------------------------------------------------------------
+// Models
+// -----------------------------------------------------------------------
+
+model Restaurant {
+  id           String   @id @default(uuid())
+  name         String
+  logoUrl      String?
+  address      String?
+  phone        String?
+  themeColor   String?
+  currency     String
+  openingHours Json?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  tables Table[]
+  users  User[]
+
+  @@map("restaurants")
+}
+
+model Table {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  tableNumber String
+  // Cryptographically random, non-sequential (UUID v4) — must never be a
+  // guessable sequential ID (see "QR Token Security"). Regenerating a
+  // table's code replaces this value, immediately invalidating the old one.
+  qrToken     String      @unique @default(uuid())
+  status      TableStatus @default(FREE)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // A restaurant can't have two tables sharing the same displayed number.
+  @@unique([restaurantId, tableNumber])
+  @@index([restaurantId])
+  @@map("tables")
+}
+
+// Restaurant staff only. Customers are unauthenticated and never get a
+// User row — see "Customer Session Model" in PROJECT_REQUIREMENTS.md.
+model User {
+  id String @id @default(uuid())
+
+  // Nullable only because SYSTEM_ADMIN manages all restaurants and isn't
+  // scoped to one. Every other role MUST have a restaurantId — enforced
+  // in the service layer at creation time, not by a DB constraint, since
+  // Prisma can't express "required unless role = X".
+  restaurantId String?
+  restaurant   Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  email        String    @unique
+  passwordHash String
+  name         String
+  role         StaffRole
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([restaurantId])
+  @@map("users")
+}

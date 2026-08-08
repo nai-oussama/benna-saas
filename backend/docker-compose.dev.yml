@@ -1,0 +1,36 @@
+# Local development convenience file.
+#
+# Most day-to-day development runs the NestJS API natively (npm run
+# start:dev) for fast hot-reload, while only Postgres runs in Docker.
+# Use this file for that workflow:
+#
+#   docker compose -f docker-compose.dev.yml up -d
+#   npm run start:dev
+#
+# For a fully containerized stack (API + DB both in Docker), use the
+# main docker-compose.yml instead.
+
+name: restaurant-saas-dev
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: restaurant-saas-postgres-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-restaurant_saas}
+    ports:
+      - '${POSTGRES_PORT:-5432}:5432'
+    volumes:
+      - postgres_dev_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-postgres}']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_dev_data:
+    name: restaurant-saas-postgres-dev-data
