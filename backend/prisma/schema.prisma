@@ -45,6 +45,26 @@ enum TableStatus {
   OCCUPIED
 }
 
+// See "Status Transition Rules (MVP Decision)": enforced via an explicit
+// allowed-transitions map in OrdersService, not a state-machine library.
+//   Pending    -> Accepted, Cancelled
+//   Accepted   -> Preparing, Cancelled
+//   Preparing  -> Ready, Cancelled
+//   Ready      -> Served
+//   Served     -> Paid
+//   Paid       -> (terminal)
+//   Cancelled  -> (terminal)
+// "Active" for table-occupancy purposes means anything except Paid/Cancelled.
+enum OrderStatus {
+  PENDING
+  ACCEPTED
+  PREPARING
+  READY
+  SERVED
+  PAID
+  CANCELLED
+}
+
 // -----------------------------------------------------------------------
 // Models
 // -----------------------------------------------------------------------
@@ -66,6 +86,7 @@ model Restaurant {
   categories Category[]
   menuItems  MenuItem[]
   cartItems  CartItem[]
+  orders     Order[]
 
   @@map("restaurants")
 }
@@ -84,6 +105,8 @@ model Table {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+
+  orders Order[]
 
   // A restaurant can't have two tables sharing the same displayed number.
   @@unique([restaurantId, tableNumber])
@@ -162,7 +185,8 @@ model MenuItem {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  cartItems CartItem[]
+  cartItems  CartItem[]
+  orderItems OrderItem[]
 
   @@index([restaurantId])
   @@index([categoryId])
@@ -195,4 +219,69 @@ model CartItem {
   @@unique([customerSessionId, menuItemId])
   @@index([customerSessionId])
   @@map("cart_items")
+}
+
+// Created atomically from a customer's cart (OrdersService.createFromCart)
+// — there is no client-submitted item list or total; both are derived
+// entirely server-side from the cart's own contents, which is the
+// strongest form of "never trust a client-submitted total" (there's
+// nothing about the order for the client to submit in the first place).
+model Order {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  tableId      String
+  // Restrict: a table with order history must never be deletable — see
+  // TablesService.remove()'s order-history guard (409 before this ever
+  // becomes a raw FK-violation error).
+  table        Table      @relation(fields: [tableId], references: [id], onDelete: Restrict)
+
+  // Not a FK to a CustomerSession table — there isn't one (see CartItem's
+  // comment). This is the same session identifier from the QR-scan
+  // cookie; "a session cannot fetch an order it didn't create" is
+  // enforced by filtering on this column in every customer-facing query.
+  customerSessionId String
+
+  status OrderStatus @default(PENDING)
+  // Recomputed server-side from OrderItem prices at creation — see
+  // Price Snapshotting below. Never accepted from the client.
+  total  Decimal     @db.Decimal(10, 2)
+
+  items OrderItem[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([restaurantId])
+  @@index([tableId])
+  @@index([customerSessionId])
+  @@map("orders")
+}
+
+// Price Snapshotting (MVP requirement): name/price are copied from the
+// MenuItem at order-creation time, not read live through menuItemId. A
+// menu price change or soft delete afterward must never alter historical
+// orders or revenue reports — see "Price Snapshotting" in
+// PROJECT_REQUIREMENTS.md.
+model OrderItem {
+  id      String @id @default(uuid())
+  orderId String
+  order   Order  @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  // Restrict: kept for traceability/analytics only (e.g. "best selling
+  // items" in Phase 4). MenuItems are only ever soft-deleted by our own
+  // code, so this Restrict should never actually be exercised — it's a
+  // backstop, not a expected code path.
+  menuItemId String
+  menuItem   MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Restrict)
+
+  name     String
+  price    Decimal @db.Decimal(10, 2)
+  quantity Int
+  notes    String?
+
+  createdAt DateTime @default(now())
+
+  @@index([orderId])
+  @@map("order_items")
 }

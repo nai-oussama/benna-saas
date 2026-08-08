@@ -62,6 +62,21 @@ export class TablesService {
   async remove(restaurantId: string, id: string): Promise<void> {
     await this.findOneOrThrow(restaurantId, id);
 
+    // Not relying solely on the DB's onDelete: Restrict on Order.table —
+    // a friendly 409 here beats a raw foreign-key-violation error. Any
+    // order history at all blocks deletion (not just active orders): the
+    // table must remain a valid, permanent FK target for historical
+    // orders, which are never deleted or reassigned.
+    const orderCount = await this.prisma.order.count({
+      where: { tableId: id },
+    });
+
+    if (orderCount > 0) {
+      throw new ConflictException(
+        'This table has order history and cannot be deleted',
+      );
+    }
+
     await this.prisma.table.delete({ where: { id } });
   }
 

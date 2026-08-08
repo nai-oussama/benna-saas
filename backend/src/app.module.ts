@@ -14,6 +14,7 @@ import { PrismaModule } from './database';
 import { HealthModule } from './health/health.module';
 import { MenuItemsModule } from './menu-items/menu-items.module';
 import { MenuModule } from './menu/menu.module';
+import { OrdersModule } from './orders/orders.module';
 import { QrModule } from './qr/qr.module';
 import { RestaurantsModule } from './restaurants/restaurants.module';
 import { TablesModule } from './tables/tables.module';
@@ -42,8 +43,8 @@ import { UsersModule } from './users/users.module';
     MenuItemsModule,
     MenuModule,
     CartModule,
-    // Further feature modules (Order, ...) are added here one at a time
-    // as they're built.
+    OrdersModule,
+    // Further feature modules are added here one at a time as they're built.
   ],
   providers: [
     {

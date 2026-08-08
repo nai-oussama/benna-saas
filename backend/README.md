@@ -3,10 +3,11 @@
 Multi-tenant restaurant ordering platform API, built with NestJS, Prisma, and
 PostgreSQL.
 
-> **Status**: Phase 1 and Phase 2 complete — staff auth, Restaurant/Table
-> CRUD, QR scan → customer session, Category/Menu CRUD, and the customer
-> menu-browsing + cart flow. Order placement (Phase 3) is not implemented
-> yet — see [Project Status](#project-status) below.
+> **Status**: Phases 1–3 complete — staff auth, Restaurant/Table CRUD, QR
+> scan → customer session, Category/Menu CRUD, customer menu-browsing +
+> cart, and now Orders + Kitchen Dashboard + Socket.IO realtime updates.
+> Manager Dashboard/Analytics (Phase 4) is not implemented yet — see
+> [Project Status](#project-status) below.
 
 ---
 
@@ -72,7 +73,7 @@ npm run prisma:migrate:dev
 
 Creates and applies migrations for the current schema (`Restaurant`,
 `Table`, `User` from Phase 0; `Category`, `MenuItem`, `CartItem` from
-Phase 2).
+Phase 2; `Order`, `OrderItem` from Phase 3).
 
 > **Prisma 7 note**: the connection URL is no longer set in
 > `prisma/schema.prisma` — the CLI (`migrate`, `studio`, `db pull`) reads
@@ -205,6 +206,19 @@ src/
 │   ├── cart.controller.ts      GET/POST /cart, PATCH/DELETE /cart/items/:id
 │   └── cart.service.ts         Session-scoped; Decimal-safe totals; upserts
 │                               on (session, menuItem) to dedupe re-adds
+├── orders/                     Order placement + status transitions
+│   ├── dto/update-order-status.dto.ts
+│   ├── orders.controller.ts    Staff: /restaurants/:restaurantId/orders[/...]
+│   ├── customer-orders.controller.ts  Customer: /orders (CustomerSessionGuard)
+│   └── orders.service.ts       createFromCart, allowed-transitions map +
+│                               Kitchen Staff target-status restriction,
+│                               table-occupancy resync, realtime emits
+├── realtime/                   Socket.IO gateway (Kitchen Dashboard +
+│   │                            customer order-status push)
+│   ├── realtime.gateway.ts     kitchen:subscribe (staff JWT), order:subscribe
+│   │                           (customer session cookie), emitOrderCreated/
+│   │                           emitOrderUpdated for OrdersService to call
+│   └── realtime.module.ts
 ├── common/                   Cross-cutting concerns shared by all modules
 │   ├── decorators/            Public(), Roles(), CurrentUser(),
 │   │                          CurrentCustomerSession()
@@ -232,8 +246,9 @@ src/
 
 prisma/
 ├── schema.prisma             Restaurant, Table, User (Phase 0) + Category,
-│                             MenuItem, CartItem (Phase 2) — further models
-│                             added one entity at a time, as each is approved
+│                             MenuItem, CartItem (Phase 2) + Order,
+│                             OrderItem (Phase 3) — further models added
+│                             one entity at a time, as each is approved
 └── seed.ts                   Bootstraps demo restaurant + staff accounts
                                (no self-service signup exists — see below)
 
@@ -254,6 +269,12 @@ test/
 ├── customer-menu-cart.e2e-spec.ts  Full customer flow: scan -> browse
 │                                    menu -> cart; cross-restaurant and
 │                                    cross-session isolation
+├── orders.e2e-spec.ts            Full order lifecycle: place -> kitchen
+│                                 queue -> role-gated status transitions ->
+│                                 customer status view -> table freed
+├── realtime.e2e-spec.ts          Live Socket.IO test (real listening port
+│                                 + socket.io-client): kitchen/order room
+│                                 delivery and subscribe-time auth rejection
 └── utils/
     ├── test-app.ts               Shared e2e bootstrap (mirrors main.ts)
     └── tenant-fixtures.ts        Two-tenant seed/teardown, real login
@@ -261,8 +282,8 @@ test/
                                   multi-role-per-tenant test scenarios
 ```
 
-Business/feature modules (Order, ...) will each get their own folder
-under `src/` following the same pattern as `restaurants/`/`tables/`: a
+Further business modules will each get their own folder under `src/`
+following the same pattern as `restaurants/`/`tables/`/`orders/`: a
 module, controller, service, DTOs, and (where relevant) role/tenant
 checks — added incrementally, one at a time, per the phased plan.
 
@@ -365,8 +386,8 @@ restaurantId after" — so even a bug in the controller-level
 |---|---|---|
 | `POST .../tables` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | Creates a table with an auto-generated `qrToken` (UUID v4) and `status: FREE`. Duplicate `tableNumber` within the same restaurant → `409`, not a raw `500` (`@@unique([restaurantId, tableNumber])` in the schema). |
 | `GET .../tables` / `.../tables/:id` | any authenticated staff | Read-only for Kitchen Staff too — they'll need table data for the Kitchen Dashboard in Phase 3. |
-| `PATCH .../tables/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `tableNumber` only. `status` is never client-settable — it's derived from order state starting in Phase 3. |
-| `DELETE .../tables/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | |
+| `PATCH .../tables/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `tableNumber` only. `status` is never client-settable — `OrdersService` derives it from order state (see Orders below). |
+| `DELETE .../tables/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `409` if the table has **any** order history at all, not just active orders — a table must remain a valid, permanent reference for its historical orders (`onDelete: Restrict` on `Order.table` is the DB-level backstop). |
 | `POST .../tables/:id/regenerate-qr` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | Replaces `qrToken` outright — the old value stops resolving immediately since lookups are by exact match (see "QR Token Security"). No rotation history is kept. |
 
 "QR token generation" here means generating/rotating the underlying
@@ -402,8 +423,8 @@ for the full rationale.
 - The cookie payload is `{ sessionId, restaurantId, tableId }`.
   `sessionId` is a fresh UUID **per scan** — not derived from
   restaurant/table — so two customers at the same table get independent
-  sessions. Phase 2's cart and Phase 3's orders will key off this
-  `sessionId`, not off `restaurantId`/`tableId` directly.
+  sessions. The cart and orders key off this `sessionId`, not off
+  `restaurantId`/`tableId` directly.
 - Cookie flags: `httpOnly: true` always; `secure`/`sameSite` depend on
   `NODE_ENV`. Production uses `secure: true, sameSite: 'none'` — required
   for the frontend/backend-on-different-domains topology in "Suggested
@@ -414,9 +435,9 @@ for the full rationale.
 - Expiry: `CUSTOMER_SESSION_TTL_SECONDS` (default 14400 = 4h — "a
   reasonable expiry ... covering a typical dining session"), used as both
   the JWT `expiresIn` and the cookie `maxAge`.
-- The cookie is now read back by `CustomerSessionGuard` (see "Customer
-  Menu & Cart" below), which every `/menu` and `/cart` route requires.
-  Phase 3's order-status lookups will use the same guard/`sessionId`.
+- The cookie is read back by `CustomerSessionGuard` (see "Customer Menu
+  & Cart" below), which every `/menu`, `/cart`, and `/orders` route
+  requires.
 
 ---
 
@@ -477,10 +498,124 @@ the set of `CartItem` rows for the session's `sessionId`:
 
 | Endpoint | Notes |
 |---|---|
-| `GET /cart` | Returns `{ items, totalPrice, itemCount }`. Prices are always **live** `MenuItem.price` — snapshotting only happens at order creation (Phase 3), the cart is not yet a commitment. Every total is computed with `Prisma.Decimal` arithmetic (`.times()`/`.plus()`), never native `+`/`*`, to avoid floating-point currency errors. An item that's since gone unavailable or been removed from the menu stays in the response with `available: false` rather than silently vanishing — Phase 3's order placement is what actually rejects on that. |
+| `GET /cart` | Returns `{ items, totalPrice, itemCount }`. Prices are always **live** `MenuItem.price` — snapshotting only happens at order creation, the cart is not yet a commitment. Every total is computed with `Prisma.Decimal` arithmetic (`.times()`/`.plus()`), never native `+`/`*`, to avoid floating-point currency errors. An item that's since gone unavailable or been removed from the menu stays in the response with `available: false` rather than silently vanishing — order placement (below) is what actually rejects on that. |
 | `POST /cart/items` | `{ menuItemId, quantity?, notes? }`. The `menuItemId` is validated to belong to the session's own restaurant (404 if not — mirrors the same non-disclosure principle as staff tenant-scoping) and to be currently available (`409` if not). Adding an item already in the cart **increments** its quantity (`@@unique([customerSessionId, menuItemId])`) rather than duplicating the line; omitting `notes` on a re-add preserves the existing notes instead of blanking them. |
 | `PATCH /cart/items/:id` | `{ quantity?, notes? }` — sets an absolute value (unlike POST's increment). Only affects the caller's own session's item (`404` for another session's item, mirroring tenant-scoping but keyed by `sessionId`). |
 | `DELETE /cart/items/:id` | Removes the line entirely. |
+
+---
+
+## Orders
+
+An order is built **entirely** from the customer's own cart — there is no
+client-submitted item list or total, anywhere. This is the strongest
+possible reading of "the server always recalculates totals ... never
+trusts a client-submitted total" (`PROJECT_REQUIREMENTS.md`'s Minimum
+Security Baseline): there's nothing about the order for a client to
+submit in the first place.
+
+**Customer-facing** (`/api/v1/orders`, `@Public()` + `CustomerSessionGuard`,
+same as Menu/Cart):
+
+| Endpoint | Notes |
+|---|---|
+| `POST /orders` | Converts the session's current cart into an Order, in one DB transaction: validates the cart isn't empty (`400`) and every item is still available/not soft-deleted (`409`, names listed in the message), computes `total` with `Prisma.Decimal` arithmetic, snapshots each item's `name`/`price`/`quantity`/`notes` onto its own `OrderItem` row, clears the cart, and resyncs the table's `OCCUPIED`/`FREE` status. Emits `order:created` to the restaurant's kitchen room (see Realtime below). |
+| `GET /orders` | Every order the calling session has placed. |
+| `GET /orders/:id` | Scoped to `customerSessionId` — "a session cannot fetch an order it didn't create" — `404` for another session's order, not `403`, same non-disclosure principle as staff tenant-scoping. |
+
+**Staff-facing** (`/api/v1/restaurants/:restaurantId/orders`, nested +
+tenant-scoped like Tables/Categories/MenuItems):
+
+| Endpoint | Roles | Notes |
+|---|---|---|
+| `GET .../orders` | any authenticated staff | Optional `?status=` (comma-separated, e.g. `?status=PENDING,ACCEPTED`) — `400` for an unrecognized value. Most recent first. |
+| `GET .../orders/kitchen` | any authenticated staff | See Kitchen Dashboard below. Registered before `:id` in the controller so Nest doesn't try to parse `"kitchen"` as a UUID. |
+| `GET .../orders/:id` | any authenticated staff | |
+| `PATCH .../orders/:id/status` | `KITCHEN_STAFF`, `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | See Status Transitions below — the route itself allows all these roles; `OrdersService` enforces *which target statuses* each role may set, since that depends on the order's current status too, not just the caller's role. |
+
+### Status Transitions
+
+Enforced via an explicit allowed-transitions map in `OrdersService` — "a
+small lookup table, not a full state-machine library", per
+`PROJECT_REQUIREMENTS.md`:
+
+```
+Pending    → Accepted, Cancelled
+Accepted   → Preparing, Cancelled
+Preparing  → Ready, Cancelled
+Ready      → Served
+Served     → Paid
+Paid       → (terminal)
+Cancelled  → (terminal)
+```
+
+Any transition not listed is rejected with `409`. Cancelling is only ever
+possible before `Ready` — a natural consequence of the map, not extra
+code. On top of the map, **Kitchen Staff may only set `Accepted`,
+`Preparing`, or `Ready`** (`403` otherwise, e.g. Kitchen Staff trying to
+mark `Served`) — Manager/Owner/`SYSTEM_ADMIN` may set any status the map
+allows, including `Served`, `Paid`, and `Cancelled`.
+
+Every status change (and order creation) recomputes the table's
+`OCCUPIED`/`FREE` status from scratch — `OCCUPIED` if the table has *any*
+order not in `{Paid, Cancelled}`, else `FREE`. Recomputing rather than
+toggling a flag handles multiple concurrent orders per table correctly
+(e.g. two separate parties/checks at the same table).
+
+---
+
+## Kitchen Dashboard
+
+`GET /api/v1/restaurants/:restaurantId/orders/kitchen` — "Kitchen sees:
+Pending orders, Preparing orders, Ready orders", sorted by creation time
+(oldest first, FIFO prep queue). `Accepted` is included too since it's
+the real intermediate state between Pending and Preparing in the
+transitions map above; the frontend groups it visually as it sees fit.
+Open to any authenticated staff, not role-restricted — Kitchen Staff need
+it as much as Manager/Owner.
+
+---
+
+## Realtime Updates
+
+Socket.IO (`src/realtime/realtime.gateway.ts`), matching
+`PROJECT_REQUIREMENTS.md`'s "Realtime Updates (Scope Clarified)" exactly:
+the Kitchen Dashboard subscribes to a room scoped to its `restaurantId`;
+the customer order-status view subscribes to a room scoped to its own
+`orderId`. Manager Dashboard (Phase 4) is polling-only — no socket work
+for it.
+
+A single gateway serves both actor types, authenticated **per
+subscribe-event** rather than at connection time (Socket.IO's handshake
+doesn't tell us up front which kind of client is connecting):
+
+| Event (client → server) | Auth | Effect |
+|---|---|---|
+| `kitchen:subscribe` `{ restaurantId, token }` | `token` is a staff JWT, verified against `JWT_SECRET` and checked to actually belong to `restaurantId` | Joins room `kitchen:{restaurantId}`; emits `kitchen:subscribed` back, or `error` (a token for the wrong restaurant is rejected identically to an invalid one). |
+| `order:subscribe` `{ orderId }` | Reads the `customer_session` cookie off the socket handshake headers, verifies it, then confirms the order actually belongs to that session | Joins room `order:{orderId}`; emits `order:subscribed` or `error` (an order that isn't this session's own is rejected the same as a nonexistent one — mirrors `OrdersService.findOneForSession`). |
+
+Server-emitted events: `order:created` (to the kitchen room only) and
+`order:updated` (to **both** the kitchen room and the specific order
+room) — both carry the full order object, the same shape the REST
+endpoints return.
+
+Notes on the implementation:
+- The staff JWT is verified directly with `jsonwebtoken` (not a full
+  `JwtStrategy`/DB round trip) — sufficient for a read-only feed
+  subscription; mutating actions still go through the full REST auth path.
+- `cors: { origin: true, credentials: true }` on the gateway reflects
+  whatever origin connects rather than checking `CORS_ORIGIN` — real
+  authorization happens per subscribe-event as above, not at the
+  transport/CORS layer, so a permissive handshake is fine here.
+- No Redis (or other) adapter for horizontal scaling — a single-instance
+  in-memory Socket.IO server is the MVP default; multi-instance
+  deployment is a post-MVP hardening item, same spirit as deferring
+  Postgres RLS.
+- Per "On reconnect, the client re-subscribes and re-fetches current
+  state via REST rather than relying on any buffered socket history" —
+  there is no server-side event replay/buffering; a reconnecting client
+  is expected to re-emit its `subscribe` event and call the
+  corresponding `GET` endpoint for current state.
 
 ---
 
@@ -499,19 +634,22 @@ is the shared enforcement point: `SYSTEM_ADMIN` is exempt, everyone else
 gets `NotFoundException` (never `ForbiddenException`) on a mismatch —
 confirming a resource exists in a restaurant you don't belong to is
 itself an information leak. `test/restaurants.e2e-spec.ts`,
-`test/tables.e2e-spec.ts`, `test/categories.e2e-spec.ts`, and
-`test/menu-items.e2e-spec.ts` are concrete instances of the mandatory
-HTTP-level cross-tenant test (`PROJECT_REQUIREMENTS.md`'s "Manager A's
-JWT cannot fetch Restaurant B's ... even by guessing IDs"); every future
-feature module should add its own version rather than relying solely on
-the Phase 0 baseline suite.
+`test/tables.e2e-spec.ts`, `test/categories.e2e-spec.ts`,
+`test/menu-items.e2e-spec.ts`, and `test/orders.e2e-spec.ts` are concrete
+instances of the mandatory HTTP-level cross-tenant test
+(`PROJECT_REQUIREMENTS.md`'s "Manager A's JWT cannot fetch Restaurant
+B's ... even by guessing IDs"); every future feature module should add
+its own version rather than relying solely on the Phase 0 baseline suite.
 
-The customer-facing side (Cart) has the same discipline applied to a
-different key: `CartService` scopes every query by `customerSessionId`
-instead of `restaurantId`, and separately validates a `menuItemId` against
-the session's own `restaurantId` before allowing it into that cart — see
-`test/customer-menu-cart.e2e-spec.ts`'s cross-restaurant and
-cross-session isolation tests.
+The customer-facing side (Cart, Orders) has the same discipline applied
+to a different key: `CartService`/`OrdersService` scope every query by
+`customerSessionId` instead of `restaurantId`, and `CartService`
+separately validates a `menuItemId` against the session's own
+`restaurantId` before allowing it into that cart — see
+`test/customer-menu-cart.e2e-spec.ts` and `test/orders.e2e-spec.ts`'s
+cross-restaurant and cross-session isolation tests. The realtime gateway
+carries the same rule into its `order:subscribe` handler (a session may
+only subscribe to its own order) — see `test/realtime.e2e-spec.ts`.
 
 ---
 
@@ -537,7 +675,13 @@ plan. So far:
 - ✅ Menu Item CRUD (`src/menu-items/`) — soft delete, availability toggle, Decimal pricing
 - ✅ Customer menu browsing + cart (`src/menu/`, `src/cart/`,
       `CustomerSessionGuard`) — **Phase 2 complete**
-- ⬜ Phase 3: Orders, Kitchen Dashboard, Realtime Updates
+- ✅ Order placement + status transitions (`src/orders/`) — price
+      snapshotting, allowed-transitions map, Kitchen Staff role restriction,
+      table-occupancy resync
+- ✅ Kitchen Dashboard (`GET .../orders/kitchen`)
+- ✅ Realtime Updates (`src/realtime/`) — Socket.IO kitchen + order rooms
+      — **Phase 3 complete**
+- ⬜ Phase 4: Manager Dashboard, Reviews, Analytics
 
 See `PROJECT_REQUIREMENTS.md` for the full phased roadmap.
 

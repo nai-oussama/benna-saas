@@ -27,6 +27,9 @@ function buildPrismaMock() {
       update: jest.fn(),
       delete: jest.fn(),
     },
+    order: {
+      count: jest.fn(),
+    },
   };
 }
 
@@ -136,6 +139,34 @@ describe('TablesService', () => {
         NotFoundException,
       );
       expect(prisma.table.delete).not.toHaveBeenCalled();
+    });
+
+    it('refuses to delete a table that has any order history', async () => {
+      const prisma = buildPrismaMock();
+      prisma.table.findFirst.mockResolvedValue(buildTable());
+      prisma.order.count.mockResolvedValue(1);
+      const service = new TablesService(prisma as unknown as PrismaService);
+
+      await expect(service.remove(RESTAURANT_ID, 'table-1')).rejects.toThrow(
+        ConflictException,
+      );
+      expect(prisma.table.delete).not.toHaveBeenCalled();
+    });
+
+    it('allows deleting a table with no order history at all', async () => {
+      const prisma = buildPrismaMock();
+      prisma.table.findFirst.mockResolvedValue(buildTable());
+      prisma.order.count.mockResolvedValue(0);
+      const service = new TablesService(prisma as unknown as PrismaService);
+
+      await service.remove(RESTAURANT_ID, 'table-1');
+
+      expect(prisma.order.count).toHaveBeenCalledWith({
+        where: { tableId: 'table-1' },
+      });
+      expect(prisma.table.delete).toHaveBeenCalledWith({
+        where: { id: 'table-1' },
+      });
     });
   });
 
