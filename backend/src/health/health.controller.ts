@@ -1,4 +1,4 @@
-import { Controller, Get } from '@nestjs/common';
+import { Controller, Get, VERSION_NEUTRAL } from '@nestjs/common';
 import { HealthCheck, HealthCheckService } from '@nestjs/terminus';
 import { Public } from '../common/decorators/public.decorator';
 import { PrismaHealthIndicator } from './prisma.health';
@@ -9,9 +9,14 @@ import { PrismaHealthIndicator } from './prisma.health';
  *
  * Deliberately excluded from the global API prefix in main.ts so
  * infrastructure can hit it at a stable, predictable path regardless of
- * API versioning.
+ * API versioning. That alone isn't enough, though: with a `defaultVersion`
+ * configured, every controller without an explicit version still gets
+ * one, and prefix-exclusion does NOT strip it back out of the final path
+ * — so without `version: VERSION_NEUTRAL` here, this would silently be
+ * served at /v1/health instead of /health, breaking the Docker
+ * HEALTHCHECK and any infra probe hitting the literal /health path.
  */
-@Controller('health')
+@Controller({ path: 'health', version: VERSION_NEUTRAL })
 export class HealthController {
   constructor(
     private readonly health: HealthCheckService,

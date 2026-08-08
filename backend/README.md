@@ -3,9 +3,9 @@
 Multi-tenant restaurant ordering platform API, built with NestJS, Prisma, and
 PostgreSQL.
 
-> **Status**: Foundational scaffold + staff authentication. Business
-> modules (Restaurant, Table, Order, etc.) are not implemented yet — see
-> [Project Status](#project-status) below.
+> **Status**: Foundational scaffold + staff authentication + Restaurant
+> CRUD. Further business modules (Table, Menu, Order, etc.) are not
+> implemented yet — see [Project Status](#project-status) below.
 
 ---
 
@@ -163,19 +163,28 @@ src/
 ├── users/                    Staff user lookups (read-only for now)
 │   ├── users.service.ts      findByEmail / findById, used by AuthModule
 │   └── safe-user.ts          SafeUser type — User minus passwordHash
+├── restaurants/               Restaurant CRUD (the tenant root itself)
+│   ├── dto/                    Create/UpdateRestaurantDto
+│   ├── restaurants.controller.ts  Role + tenant-scoping rules — see below
+│   ├── restaurants.service.ts
+│   └── restaurants.module.ts
 ├── common/                   Cross-cutting concerns shared by all modules
 │   ├── decorators/            Public(), Roles(), CurrentUser()
 │   ├── filters/                AllExceptionsFilter — global error handling
 │   ├── guards/                 JwtAuthGuard, RolesGuard (both global)
 │   ├── interceptors/           TransformInterceptor — response envelope
-│   └── utils/password.util.ts  bcryptjs hash/compare
+│   └── utils/
+│       ├── password.util.ts    bcryptjs hash/compare
+│       └── tenant.util.ts      assertTenantAccess() — the shared tenant-
+│                               isolation check every feature module reuses
 ├── config/                   Environment configuration + validation
 │   ├── configuration.ts     Typed config factory (single source of truth)
 │   └── env.validation.ts    Joi schema — fails fast on invalid/missing env vars
 ├── database/                 Prisma integration
 │   ├── prisma.module.ts     Global module exporting PrismaService
 │   └── prisma.service.ts    PrismaClient wrapper with Nest lifecycle hooks
-├── health/                   Health check endpoint (/health, @Public())
+├── health/                   Health check endpoint (/health, @Public(),
+│   │                          version-neutral — see API Conventions)
 │   ├── health.controller.ts
 │   ├── health.module.ts
 │   └── prisma.health.ts     Custom indicator: verifies real DB connectivity
@@ -193,21 +202,29 @@ prisma.config.ts               Prisma 7 CLI config (migrate/studio/seed)
 
 test/
 ├── tenant-isolation.e2e-spec.ts  Baseline cross-tenant isolation suite
-└── utils/tenant-fixtures.ts      Shared two-tenant seed/teardown helpers
+├── restaurants.e2e-spec.ts       HTTP-level cross-tenant isolation for
+│                                 Restaurant CRUD (extends the baseline)
+└── utils/
+    ├── test-app.ts               Shared e2e bootstrap (mirrors main.ts)
+    └── tenant-fixtures.ts        Two-tenant seed/teardown, real login creds
 ```
 
-Business/feature modules (Restaurant, Table, Menu, Order, ...) will each
-get their own folder under `src/` following the same pattern: a module,
-controller, service, DTOs, and (where relevant) guards — added
-incrementally, one at a time, per the phased implementation plan.
+Business/feature modules (Table, Menu, Order, ...) will each get their own
+folder under `src/` following the same pattern as `restaurants/`: a
+module, controller, service, DTOs, and (where relevant) role/tenant
+checks — added incrementally, one at a time, per the phased plan.
 
 ---
 
 ## API Conventions
 
 - **Base path**: `/api/v1/...` (API is versioned from the start via URI
-  versioning; `/health` is intentionally excluded from the prefix so
-  infrastructure probes have a stable, version-independent path).
+  versioning). `/health` is excluded from both the prefix and versioning
+  (`version: VERSION_NEUTRAL` on `HealthController`) so infrastructure
+  probes always hit the literal `/health` path — prefix-exclusion alone
+  is *not* sufficient once a `defaultVersion` is configured, since Nest
+  still applies the version segment to routes lacking an explicit
+  version and only skips the prefix, not the version, for excluded ones.
 - **Success responses** are wrapped in a consistent envelope:
   ```json
   { "success": true, "data": { ... }, "timestamp": "2026-08-07T12:00:00.000Z" }
@@ -263,6 +280,23 @@ Model" in `PROJECT_REQUIREMENTS.md`.
 
 ---
 
+## Restaurants
+
+Restaurant is the tenant root, not a child resource — so "tenant scoping"
+here means the `:id` in the URL must equal the caller's own
+`restaurantId` (checked via `assertTenantAccess`, which throws 404 rather
+than 403 on a mismatch — see Multi-Tenancy Note below).
+
+| Endpoint | Roles | Notes |
+|---|---|---|
+| `POST /api/v1/restaurants` | `SYSTEM_ADMIN` | Onboards a new tenant. Owner accounts don't exist until a restaurant does, so only the platform admin creates one. |
+| `GET /api/v1/restaurants` | `SYSTEM_ADMIN` | Platform-wide list; no non-admin equivalent (staff only ever have one restaurant). |
+| `GET /api/v1/restaurants/:id` | any authenticated staff | Own restaurant only, unless `SYSTEM_ADMIN`. |
+| `PATCH /api/v1/restaurants/:id` | `SYSTEM_ADMIN`, `OWNER` | Own restaurant only for `OWNER`. Manager's permission list in `PROJECT_REQUIREMENTS.md` doesn't include editing restaurant-level settings. |
+| `DELETE /api/v1/restaurants/:id` | `SYSTEM_ADMIN` | Hard delete; cascades to the restaurant's tables/users (`onDelete: Cascade` in the schema). No confirmation step at the API layer — a future admin UI should add one. |
+
+---
+
 ## Multi-Tenancy Note
 
 This project enforces tenant isolation at the **application layer**:
@@ -273,11 +307,22 @@ full rationale and trade-offs). Automated tests asserting cross-tenant
 access is impossible are a required part of every feature module, not
 an afterthought.
 
+`src/common/utils/tenant.util.ts`'s `assertTenantAccess(user, resourceRestaurantId)`
+is the shared enforcement point: `SYSTEM_ADMIN` is exempt, everyone else
+gets `NotFoundException` (never `ForbiddenException`) on a mismatch —
+confirming a resource exists in a restaurant you don't belong to is
+itself an information leak. `test/restaurants.e2e-spec.ts` is the first
+concrete instance of the mandatory HTTP-level cross-tenant test
+(`PROJECT_REQUIREMENTS.md`'s "Manager A's JWT cannot fetch Restaurant B's
+... even by guessing IDs"); every future feature module should add its
+own version rather than relying solely on the Phase 0 baseline suite.
+
 ---
 
 ## Project Status
 
-This scaffold intentionally contains **no business logic**. It provides:
+Business modules are added incrementally, one at a time, per the phased
+plan. So far:
 
 - ✅ Project structure (modular, feature-based conventions established)
 - ✅ Prisma + PostgreSQL wiring (schema, service, lifecycle management)
@@ -288,7 +333,8 @@ This scaffold intentionally contains **no business logic**. It provides:
 - ✅ Phase 0 core entity models (`Restaurant`, `Table`, `User`/`StaffRole`)
 - ✅ Baseline tenant-isolation test suite (`test/tenant-isolation.e2e-spec.ts`)
 - ✅ Staff email/password authentication (JWT, global guards, seed script)
-- ⬜ Feature modules (Restaurant, Table, Menu, Order, ...) — CRUD, guards, DTOs
+- ✅ Restaurant CRUD (`src/restaurants/`) with role + tenant-scoping rules
+- ⬜ Further feature modules (Table, Menu, Order, ...) — CRUD, guards, DTOs
 
 See `PROJECT_REQUIREMENTS.md` for the full phased roadmap.
 

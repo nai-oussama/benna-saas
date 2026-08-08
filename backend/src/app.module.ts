@@ -10,6 +10,7 @@ import configuration from './config/configuration';
 import { envValidationSchema } from './config/env.validation';
 import { PrismaModule } from './database';
 import { HealthModule } from './health/health.module';
+import { RestaurantsModule } from './restaurants/restaurants.module';
 import { UsersModule } from './users/users.module';
 
 @Module({
@@ -28,8 +29,9 @@ import { UsersModule } from './users/users.module';
     HealthModule,
     UsersModule,
     AuthModule,
-    // Business/feature modules (Restaurant, Table, Order, ...) are added
-    // here one at a time as they're built. Intentionally empty for now.
+    RestaurantsModule,
+    // Further feature modules (Table, Menu, Order, ...) are added here
+    // one at a time as they're built.
   ],
   providers: [
     {
