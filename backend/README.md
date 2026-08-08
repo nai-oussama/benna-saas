@@ -4,8 +4,9 @@ Multi-tenant restaurant ordering platform API, built with NestJS, Prisma, and
 PostgreSQL.
 
 > **Status**: Foundational scaffold + staff authentication + Restaurant
-> CRUD. Further business modules (Table, Menu, Order, etc.) are not
-> implemented yet — see [Project Status](#project-status) below.
+> and Table CRUD (with QR token generation). Further business modules
+> (Menu, Order, etc.) are not implemented yet — see
+> [Project Status](#project-status) below.
 
 ---
 
@@ -168,6 +169,13 @@ src/
 │   ├── restaurants.controller.ts  Role + tenant-scoping rules — see below
 │   ├── restaurants.service.ts
 │   └── restaurants.module.ts
+├── tables/                    Table CRUD, nested under a restaurant
+│   ├── dto/                    Create/UpdateTableDto (tableNumber only —
+│   │                            status/qrToken are never client-settable)
+│   ├── tables.controller.ts    /restaurants/:restaurantId/tables[/...]
+│   ├── tables.service.ts       Double-scoped {id, restaurantId} lookups,
+│   │                           duplicate tableNumber -> 409 not 500
+│   └── tables.module.ts
 ├── common/                   Cross-cutting concerns shared by all modules
 │   ├── decorators/            Public(), Roles(), CurrentUser()
 │   ├── filters/                AllExceptionsFilter — global error handling
@@ -204,14 +212,18 @@ test/
 ├── tenant-isolation.e2e-spec.ts  Baseline cross-tenant isolation suite
 ├── restaurants.e2e-spec.ts       HTTP-level cross-tenant isolation for
 │                                 Restaurant CRUD (extends the baseline)
+├── tables.e2e-spec.ts            Same, plus role coverage (Manager vs.
+│                                 Kitchen Staff) for Table CRUD
 └── utils/
     ├── test-app.ts               Shared e2e bootstrap (mirrors main.ts)
-    └── tenant-fixtures.ts        Two-tenant seed/teardown, real login creds
+    └── tenant-fixtures.ts        Two-tenant seed/teardown, real login
+                                  creds, seedAdditionalUser() for
+                                  multi-role-per-tenant test scenarios
 ```
 
-Business/feature modules (Table, Menu, Order, ...) will each get their own
-folder under `src/` following the same pattern as `restaurants/`: a
-module, controller, service, DTOs, and (where relevant) role/tenant
+Business/feature modules (Menu, Order, ...) will each get their own
+folder under `src/` following the same pattern as `restaurants/`/`tables/`:
+a module, controller, service, DTOs, and (where relevant) role/tenant
 checks — added incrementally, one at a time, per the phased plan.
 
 ---
@@ -297,6 +309,32 @@ than 403 on a mismatch — see Multi-Tenancy Note below).
 
 ---
 
+## Tables
+
+Unlike Restaurant, Table is a genuine child resource, nested under its
+owning restaurant: `/api/v1/restaurants/:restaurantId/tables[/...]`. Every
+lookup filters by `{ id, restaurantId }` together in one query
+(`TablesService.findOneOrThrow`) — not "fetch by id, then check
+restaurantId after" — so even a bug in the controller-level
+`assertTenantAccess` check couldn't leak another tenant's table.
+
+| Endpoint | Roles | Notes |
+|---|---|---|
+| `POST .../tables` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | Creates a table with an auto-generated `qrToken` (UUID v4) and `status: FREE`. Duplicate `tableNumber` within the same restaurant → `409`, not a raw `500` (`@@unique([restaurantId, tableNumber])` in the schema). |
+| `GET .../tables` / `.../tables/:id` | any authenticated staff | Read-only for Kitchen Staff too — they'll need table data for the Kitchen Dashboard in Phase 3. |
+| `PATCH .../tables/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `tableNumber` only. `status` is never client-settable — it's derived from order state starting in Phase 3. |
+| `DELETE .../tables/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | |
+| `POST .../tables/:id/regenerate-qr` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | Replaces `qrToken` outright — the old value stops resolving immediately since lookups are by exact match (see "QR Token Security"). No rotation history is kept. |
+
+**Not in this slice**: rendering an actual QR-code image, and the QR
+*scan* endpoint that resolves a token to a Restaurant + Table and starts
+a customer session — both are the next Phase 1 piece. "QR token
+generation" here means generating and rotating the underlying security
+token; turning it into a scannable image/URL is a frontend concern once
+the scan route exists.
+
+---
+
 ## Multi-Tenancy Note
 
 This project enforces tenant isolation at the **application layer**:
@@ -311,11 +349,12 @@ an afterthought.
 is the shared enforcement point: `SYSTEM_ADMIN` is exempt, everyone else
 gets `NotFoundException` (never `ForbiddenException`) on a mismatch —
 confirming a resource exists in a restaurant you don't belong to is
-itself an information leak. `test/restaurants.e2e-spec.ts` is the first
-concrete instance of the mandatory HTTP-level cross-tenant test
-(`PROJECT_REQUIREMENTS.md`'s "Manager A's JWT cannot fetch Restaurant B's
-... even by guessing IDs"); every future feature module should add its
-own version rather than relying solely on the Phase 0 baseline suite.
+itself an information leak. `test/restaurants.e2e-spec.ts` and
+`test/tables.e2e-spec.ts` are concrete instances of the mandatory
+HTTP-level cross-tenant test (`PROJECT_REQUIREMENTS.md`'s "Manager A's
+JWT cannot fetch Restaurant B's ... even by guessing IDs"); every future
+feature module should add its own version rather than relying solely on
+the Phase 0 baseline suite.
 
 ---
 
@@ -334,7 +373,10 @@ plan. So far:
 - ✅ Baseline tenant-isolation test suite (`test/tenant-isolation.e2e-spec.ts`)
 - ✅ Staff email/password authentication (JWT, global guards, seed script)
 - ✅ Restaurant CRUD (`src/restaurants/`) with role + tenant-scoping rules
-- ⬜ Further feature modules (Table, Menu, Order, ...) — CRUD, guards, DTOs
+- ✅ Table CRUD (`src/tables/`) with QR token generation/regeneration
+- ⬜ QR scan endpoint (resolves token → Restaurant + Table, starts a
+      customer session) — the remaining Phase 1 item
+- ⬜ Further feature modules (Menu, Order, ...) — CRUD, guards, DTOs
 
 See `PROJECT_REQUIREMENTS.md` for the full phased roadmap.
 

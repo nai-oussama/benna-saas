@@ -11,6 +11,7 @@ import { envValidationSchema } from './config/env.validation';
 import { PrismaModule } from './database';
 import { HealthModule } from './health/health.module';
 import { RestaurantsModule } from './restaurants/restaurants.module';
+import { TablesModule } from './tables/tables.module';
 import { UsersModule } from './users/users.module';
 
 @Module({
@@ -30,8 +31,9 @@ import { UsersModule } from './users/users.module';
     UsersModule,
     AuthModule,
     RestaurantsModule,
-    // Further feature modules (Table, Menu, Order, ...) are added here
-    // one at a time as they're built.
+    TablesModule,
+    // Further feature modules (Menu, Order, ...) are added here one at a
+    // time as they're built.
   ],
   providers: [
     {
