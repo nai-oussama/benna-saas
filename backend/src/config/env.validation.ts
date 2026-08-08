@@ -29,4 +29,14 @@ export const envValidationSchema = Joi.object({
   // Throttling / rate limiting defaults
   THROTTLE_TTL_MS: Joi.number().default(60000),
   THROTTLE_LIMIT: Joi.number().default(100),
+
+  // Staff auth (JWT). No default for the secret — a missing secret must
+  // fail startup, never silently fall back to something guessable.
+  JWT_SECRET: Joi.string().min(32).required().messages({
+    'any.required': 'JWT_SECRET is required (use a long, random value)',
+    'string.min': 'JWT_SECRET must be at least 32 characters',
+  }),
+  // A staff shift-length default, not a security-critical value — MVP
+  // uses a single access token, no refresh token flow.
+  JWT_EXPIRES_IN: Joi.string().default('12h'),
 });

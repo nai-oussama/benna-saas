@@ -1,5 +1,6 @@
 import { Controller, Get } from '@nestjs/common';
 import { HealthCheck, HealthCheckService } from '@nestjs/terminus';
+import { Public } from '../common/decorators/public.decorator';
 import { PrismaHealthIndicator } from './prisma.health';
 
 /**
@@ -17,6 +18,8 @@ export class HealthController {
     private readonly prismaHealthIndicator: PrismaHealthIndicator,
   ) {}
 
+  // Infra probes don't carry a staff JWT — must stay reachable without one.
+  @Public()
   @Get()
   @HealthCheck()
   check() {

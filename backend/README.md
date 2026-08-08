@@ -3,9 +3,9 @@
 Multi-tenant restaurant ordering platform API, built with NestJS, Prisma, and
 PostgreSQL.
 
-> **Status**: Foundational scaffold only. No business modules (Restaurant,
-> Table, Order, etc.) are implemented yet — see [Project Status](#project-status)
-> below.
+> **Status**: Foundational scaffold + staff authentication. Business
+> modules (Restaurant, Table, Order, etc.) are not implemented yet — see
+> [Project Status](#project-status) below.
 
 ---
 
@@ -79,7 +79,21 @@ Creates and applies the initial migration for the Phase 0 core schema
 > `src/database/prisma.service.ts`). Both ultimately read the same
 > `DATABASE_URL` env var — this only affects how the URL gets plumbed in.
 
-### 5. Start the API
+### 5. Seed staff accounts
+
+```bash
+npm run prisma:seed
+```
+
+There is no self-service staff signup — employees are provisioned by an
+Owner/Manager, not a public registration endpoint (see
+`PROJECT_REQUIREMENTS.md`) — so the first login-able accounts have to come
+from a seed. Creates a demo restaurant plus an `OWNER`, `MANAGER`,
+`KITCHEN_STAFF`, and a restaurant-less `SYSTEM_ADMIN`. Idempotent; prints
+each account's email/password to the console. Override the owner's
+credentials via `SEED_OWNER_EMAIL`/`SEED_OWNER_PASSWORD` in `.env`.
+
+### 6. Start the API
 
 ```bash
 npm run start:dev
@@ -131,6 +145,7 @@ the local database).
 | `npm run prisma:migrate:dev` | Create and apply a new migration (dev) |
 | `npm run prisma:migrate:deploy` | Apply pending migrations (production/CI) |
 | `npm run prisma:studio` | Open Prisma Studio (visual DB browser) |
+| `npm run prisma:seed` | Seed demo restaurant + staff accounts (local/dev) |
 
 ---
 
@@ -138,30 +153,43 @@ the local database).
 
 ```
 src/
-├── common/                # Cross-cutting concerns shared by all modules
-│   ├── decorators/         (empty — added as needed by future modules)
-│   ├── filters/             AllExceptionsFilter — global error handling
-│   ├── guards/              (empty — added when auth is implemented)
-│   └── interceptors/        TransformInterceptor — consistent response envelope
-├── config/                  Environment configuration + validation
+├── auth/                     Staff email/password authentication
+│   ├── strategies/jwt.strategy.ts  Verifies the Bearer token, re-checks the
+│   │                                user still exists on every request
+│   ├── dto/login.dto.ts
+│   ├── auth.controller.ts    POST /auth/login (public), GET /auth/me
+│   ├── auth.service.ts       validateUser() / login() — hashing, JWT signing
+│   └── auth.module.ts
+├── users/                    Staff user lookups (read-only for now)
+│   ├── users.service.ts      findByEmail / findById, used by AuthModule
+│   └── safe-user.ts          SafeUser type — User minus passwordHash
+├── common/                   Cross-cutting concerns shared by all modules
+│   ├── decorators/            Public(), Roles(), CurrentUser()
+│   ├── filters/                AllExceptionsFilter — global error handling
+│   ├── guards/                 JwtAuthGuard, RolesGuard (both global)
+│   ├── interceptors/           TransformInterceptor — response envelope
+│   └── utils/password.util.ts  bcryptjs hash/compare
+├── config/                   Environment configuration + validation
 │   ├── configuration.ts     Typed config factory (single source of truth)
 │   └── env.validation.ts    Joi schema — fails fast on invalid/missing env vars
 ├── database/                 Prisma integration
 │   ├── prisma.module.ts     Global module exporting PrismaService
 │   └── prisma.service.ts    PrismaClient wrapper with Nest lifecycle hooks
-├── health/                   Health check endpoint (/health)
+├── health/                   Health check endpoint (/health, @Public())
 │   ├── health.controller.ts
 │   ├── health.module.ts
 │   └── prisma.health.ts     Custom indicator: verifies real DB connectivity
-├── app.module.ts             Root module — wires config, database, health
+├── app.module.ts             Root module — wires config, database, guards
 └── main.ts                   Bootstrap: security, CORS, validation, versioning
 
 prisma/
-└── schema.prisma             Restaurant, Table, User + StaffRole/TableStatus
-                               enums (Phase 0 core) — further models added
-                               one entity at a time, as each is approved
+├── schema.prisma             Restaurant, Table, User + StaffRole/TableStatus
+│                             enums (Phase 0 core) — further models added
+│                             one entity at a time, as each is approved
+└── seed.ts                   Bootstraps demo restaurant + staff accounts
+                               (no self-service signup exists — see below)
 
-prisma.config.ts               Prisma 7 CLI config (migrate/studio connection)
+prisma.config.ts               Prisma 7 CLI config (migrate/studio/seed)
 
 test/
 ├── tenant-isolation.e2e-spec.ts  Baseline cross-tenant isolation suite
@@ -200,6 +228,41 @@ incrementally, one at a time, per the phased implementation plan.
 
 ---
 
+## Authentication
+
+Staff (Kitchen Staff / Manager / Owner / System Admin) authenticate with
+email + password. Customers never get an account — see "Customer Session
+Model" in `PROJECT_REQUIREMENTS.md`.
+
+- `POST /api/v1/auth/login` — `{ email, password }` → `{ accessToken, user }`.
+  Same generic "Invalid email or password" error whether the email doesn't
+  exist or the password is wrong, so the endpoint can't be used to enumerate
+  staff accounts.
+- `GET /api/v1/auth/me` — returns the caller's own profile; a quick way to
+  confirm a token is valid.
+- Every other route requires `Authorization: Bearer <token>` **by default**
+  — auth is deny-by-default globally (`JwtAuthGuard` is registered as an
+  `APP_GUARD`), not opt-in per route. Use `@Public()` on a route to allow
+  unauthenticated access (used today by `/auth/login` and `/health`; the
+  Phase 1 QR-scan and Phase 2 customer-facing endpoints will use it too).
+- `@Roles(StaffRole.MANAGER, StaffRole.OWNER)` on top of that restricts a
+  route to specific roles (`RolesGuard`, also global) — the hardcoded
+  per-role check described in "Role Enforcement (MVP)", not a dynamic
+  permission engine.
+- MVP is a single JWT access token (`JWT_EXPIRES_IN`, default 12h — a
+  staff shift) with no refresh-token flow; kept deliberately simple. The
+  JWT payload carries `sub` (user id), `restaurantId`, and `role` — the
+  same `restaurantId` every future tenant-scoped query must filter by.
+- Every request re-verifies the user still exists in the DB
+  (`JwtStrategy.validate`), not just that the token's signature is valid —
+  so a deleted/deactivated staff account loses access immediately rather
+  than waiting for its token to expire.
+- There's no self-service signup. `npm run prisma:seed` bootstraps the
+  first accounts for local development (see step 5 above); a real
+  "Manager creates an employee" endpoint is a later feature slice.
+
+---
+
 ## Multi-Tenancy Note
 
 This project enforces tenant isolation at the **application layer**:
@@ -224,7 +287,7 @@ This scaffold intentionally contains **no business logic**. It provides:
 - ✅ Health check endpoint
 - ✅ Phase 0 core entity models (`Restaurant`, `Table`, `User`/`StaffRole`)
 - ✅ Baseline tenant-isolation test suite (`test/tenant-isolation.e2e-spec.ts`)
-- ⬜ Authentication
+- ✅ Staff email/password authentication (JWT, global guards, seed script)
 - ⬜ Feature modules (Restaurant, Table, Menu, Order, ...) — CRUD, guards, DTOs
 
 See `PROJECT_REQUIREMENTS.md` for the full phased roadmap.
