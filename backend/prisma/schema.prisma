@@ -87,6 +87,7 @@ model Restaurant {
   menuItems  MenuItem[]
   cartItems  CartItem[]
   orders     Order[]
+  reviews    Review[]
 
   @@map("restaurants")
 }
@@ -247,11 +248,16 @@ model Order {
   // Price Snapshotting below. Never accepted from the client.
   total  Decimal     @db.Decimal(10, 2)
 
-  items OrderItem[]
+  items  OrderItem[]
+  review Review?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // (restaurantId, status, createdAt) supports the Manager Dashboard's
+  // date-windowed revenue/order-count/best-seller queries (Phase 4)
+  // without a full table scan per request.
+  @@index([restaurantId, status, createdAt])
   @@index([restaurantId])
   @@index([tableId])
   @@index([customerSessionId])
@@ -284,4 +290,32 @@ model OrderItem {
 
   @@index([orderId])
   @@map("order_items")
+}
+
+// "Customer can rate 1-5 stars ... after order completion. Tied to the
+// customer session that placed the order, so a review can only be left
+// for an order that session actually created." — enforced two ways:
+// @@unique(orderId) caps it at one review per order, and the service
+// layer requires order.status = Paid (see ReviewsService) before
+// allowing a review to be created at all, plus checks
+// order.customerSessionId against the requesting session.
+model Review {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  orderId      String     @unique
+  order        Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  // Denormalized from Order at creation time, purely so "does this
+  // session own this order" is a plain column check — same pattern as
+  // CartItem/Order's own customerSessionId usage.
+  customerSessionId String
+
+  rating  Int
+  comment String?
+
+  createdAt DateTime @default(now())
+
+  @@index([restaurantId])
+  @@map("reviews")
 }

@@ -3,11 +3,12 @@
 Multi-tenant restaurant ordering platform API, built with NestJS, Prisma, and
 PostgreSQL.
 
-> **Status**: Phases 1–3 complete — staff auth, Restaurant/Table CRUD, QR
-> scan → customer session, Category/Menu CRUD, customer menu-browsing +
-> cart, and now Orders + Kitchen Dashboard + Socket.IO realtime updates.
-> Manager Dashboard/Analytics (Phase 4) is not implemented yet — see
-> [Project Status](#project-status) below.
+> **Status**: All four MVP phases complete — staff auth, Restaurant/Table
+> CRUD, QR scan → customer session, Category/Menu CRUD, customer
+> menu-browsing + cart, Orders + Kitchen Dashboard + Socket.IO realtime
+> updates, and now the Manager Dashboard + Reviews. Payments/Subscriptions
+> (Phase 5) are not implemented yet — see [Project Status](#project-status)
+> below.
 
 ---
 
@@ -73,7 +74,7 @@ npm run prisma:migrate:dev
 
 Creates and applies migrations for the current schema (`Restaurant`,
 `Table`, `User` from Phase 0; `Category`, `MenuItem`, `CartItem` from
-Phase 2; `Order`, `OrderItem` from Phase 3).
+Phase 2; `Order`, `OrderItem` from Phase 3; `Review` from Phase 4).
 
 > **Prisma 7 note**: the connection URL is no longer set in
 > `prisma/schema.prisma` — the CLI (`migrate`, `studio`, `db pull`) reads
@@ -219,6 +220,19 @@ src/
 │   │                           (customer session cookie), emitOrderCreated/
 │   │                           emitOrderUpdated for OrdersService to call
 │   └── realtime.module.ts
+├── reviews/                    Reviews, nested under the order they're for
+│   ├── dto/create-review.dto.ts
+│   ├── customer-reviews.controller.ts  /orders/:orderId/review
+│   │                                    (CustomerSessionGuard)
+│   ├── reviews.controller.ts   Staff: /restaurants/:restaurantId/reviews
+│   └── reviews.service.ts      Requires order.status = Paid; one review
+│                               per order (@@unique(orderId) -> 409 on dup)
+├── analytics/                  Manager Dashboard
+│   ├── analytics.controller.ts  GET .../analytics/dashboard
+│   │                             (MANAGER/OWNER/SYSTEM_ADMIN only)
+│   └── analytics.service.ts    Today's/monthly revenue, orders count,
+│                               average order value, best/worst sellers —
+│                               see "Manager Dashboard" for exact windows
 ├── common/                   Cross-cutting concerns shared by all modules
 │   ├── decorators/            Public(), Roles(), CurrentUser(),
 │   │                          CurrentCustomerSession()
@@ -247,8 +261,9 @@ src/
 prisma/
 ├── schema.prisma             Restaurant, Table, User (Phase 0) + Category,
 │                             MenuItem, CartItem (Phase 2) + Order,
-│                             OrderItem (Phase 3) — further models added
-│                             one entity at a time, as each is approved
+│                             OrderItem (Phase 3) + Review (Phase 4) —
+│                             further models added one entity at a time,
+│                             as each is approved
 └── seed.ts                   Bootstraps demo restaurant + staff accounts
                                (no self-service signup exists — see below)
 
@@ -275,6 +290,11 @@ test/
 ├── realtime.e2e-spec.ts          Live Socket.IO test (real listening port
 │                                 + socket.io-client): kitchen/order room
 │                                 delivery and subscribe-time auth rejection
+├── reviews.e2e-spec.ts           Reject-before-Paid, session ownership,
+│                                 duplicate rejection, staff listing
+├── analytics.e2e-spec.ts         Role restriction (Kitchen Staff forbidden),
+│                                 tenant isolation, revenue/count/best-seller
+│                                 correctness against seeded paid orders
 └── utils/
     ├── test-app.ts               Shared e2e bootstrap (mirrors main.ts)
     └── tenant-fixtures.ts        Two-tenant seed/teardown, real login
@@ -619,6 +639,57 @@ Notes on the implementation:
 
 ---
 
+## Reviews
+
+"Customer can rate 1-5 stars ... after order completion. Tied to the
+customer session that placed the order." Nested under the order it's
+for, same `@Public()` + `CustomerSessionGuard` pattern as Menu/Cart/Orders:
+
+| Endpoint | Notes |
+|---|---|
+| `POST /orders/:orderId/review` | `{ rating: 1-5, comment? }`. `404` if the order doesn't belong to this session (same non-disclosure principle as everywhere else); `409` if the order's status isn't `Paid` yet — "after order completion" is read as the order having actually been paid, the only status representing a successfully completed visit (see schema docs for why `Cancelled` doesn't count). `409` again on a second attempt — `@@unique(orderId)` caps it at one review per order. |
+| `GET /orders/:orderId/review` | The calling session's own review for that order, or `404` if none exists yet (or the order isn't theirs). |
+
+Staff-facing: `GET /api/v1/restaurants/:restaurantId/reviews` — every
+review for the restaurant, most recent first. Open to any authenticated
+staff (unlike the Manager Dashboard below) — reading customer feedback
+isn't a sensitive operation. No moderation/delete endpoint for MVP.
+
+---
+
+## Manager Dashboard
+
+`GET /api/v1/restaurants/:restaurantId/analytics/dashboard` —
+`MANAGER`/`OWNER`/`SYSTEM_ADMIN` only (`403` for Kitchen Staff — "View
+analytics" isn't in their permission list, unlike the mostly-open-to-
+any-staff read endpoints elsewhere).
+
+`PROJECT_REQUIREMENTS.md` names the metrics without pinning exact time
+windows or which order statuses count as "revenue" — `AnalyticsService`
+makes these concrete (see `documentation/database/phase-4-reviews-schema.md`
+for the full reasoning):
+
+| Field | Definition |
+|---|---|
+| `todaysRevenue` | Sum of `Order.total` for `PAID` orders created since the start of today (UTC). |
+| `todaysOrdersCount` | Count of that same set — paired with `todaysRevenue`, not all orders regardless of status. |
+| `averageOrderValue` | `todaysRevenue / todaysOrdersCount`, or `0` if there were none today (no divide-by-zero). |
+| `monthlyRevenue` | Sum of `Order.total` for `PAID` orders created since the start of the current month (UTC). |
+| `bestSellingItems` / `worstSellingItems` | Top/bottom 5 `MenuItem`s by total quantity sold, aggregated from `OrderItem` rows on `PAID` orders **this month** (same window as `monthlyRevenue`) — grouped by `menuItemId`, joined back to the *current* `MenuItem.name` for display rather than each row's historical snapshot, which could be stale if the item was renamed. Items never sold in the window simply don't appear (never sold ≠ "worst seller"). |
+
+Only `PAID` orders count anywhere in this endpoint — `Pending`/`Accepted`/
+.../`Served` orders aren't realized revenue yet, and `Cancelled` ones
+never are. All aggregation is DB-side (`Prisma.aggregate`/`groupBy`), not
+"fetch every row and reduce in Node" — scales with order volume instead
+of degrading. Revenue sums use `Prisma.Decimal` throughout, same as
+everywhere else currency is involved.
+
+Per "Realtime Updates (Scope Clarified)": this dashboard is REST +
+client-side polling only, deliberately no socket push — "live analytics
+push is a nice-to-have, not required for first release."
+
+---
+
 ## Multi-Tenancy Note
 
 This project enforces tenant isolation at the **application layer**:
@@ -635,21 +706,23 @@ gets `NotFoundException` (never `ForbiddenException`) on a mismatch —
 confirming a resource exists in a restaurant you don't belong to is
 itself an information leak. `test/restaurants.e2e-spec.ts`,
 `test/tables.e2e-spec.ts`, `test/categories.e2e-spec.ts`,
-`test/menu-items.e2e-spec.ts`, and `test/orders.e2e-spec.ts` are concrete
+`test/menu-items.e2e-spec.ts`, `test/orders.e2e-spec.ts`,
+`test/reviews.e2e-spec.ts`, and `test/analytics.e2e-spec.ts` are concrete
 instances of the mandatory HTTP-level cross-tenant test
 (`PROJECT_REQUIREMENTS.md`'s "Manager A's JWT cannot fetch Restaurant
 B's ... even by guessing IDs"); every future feature module should add
 its own version rather than relying solely on the Phase 0 baseline suite.
 
-The customer-facing side (Cart, Orders) has the same discipline applied
-to a different key: `CartService`/`OrdersService` scope every query by
-`customerSessionId` instead of `restaurantId`, and `CartService`
-separately validates a `menuItemId` against the session's own
-`restaurantId` before allowing it into that cart — see
-`test/customer-menu-cart.e2e-spec.ts` and `test/orders.e2e-spec.ts`'s
-cross-restaurant and cross-session isolation tests. The realtime gateway
-carries the same rule into its `order:subscribe` handler (a session may
-only subscribe to its own order) — see `test/realtime.e2e-spec.ts`.
+The customer-facing side (Cart, Orders, Reviews) has the same discipline
+applied to a different key: `CartService`/`OrdersService`/`ReviewsService`
+scope every query by `customerSessionId` instead of `restaurantId`, and
+`CartService` separately validates a `menuItemId` against the session's
+own `restaurantId` before allowing it into that cart — see
+`test/customer-menu-cart.e2e-spec.ts`, `test/orders.e2e-spec.ts`, and
+`test/reviews.e2e-spec.ts`'s cross-restaurant and cross-session isolation
+tests. The realtime gateway carries the same rule into its
+`order:subscribe` handler (a session may only subscribe to its own
+order) — see `test/realtime.e2e-spec.ts`.
 
 ---
 
@@ -681,7 +754,13 @@ plan. So far:
 - ✅ Kitchen Dashboard (`GET .../orders/kitchen`)
 - ✅ Realtime Updates (`src/realtime/`) — Socket.IO kitchen + order rooms
       — **Phase 3 complete**
-- ⬜ Phase 4: Manager Dashboard, Reviews, Analytics
+- ✅ Reviews (`src/reviews/`) — one per order, requires `Paid` status,
+      session-scoped ownership
+- ✅ Manager Dashboard / Analytics (`src/analytics/`) — today's/monthly
+      revenue, orders count, average order value, best/worst sellers,
+      all Decimal-safe and DB-side aggregated — **Phase 4 complete, all
+      four MVP phases done**
+- ⬜ Phase 5: Payments, Subscription, Deployment
 
 See `PROJECT_REQUIREMENTS.md` for the full phased roadmap.
 
