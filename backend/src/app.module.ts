@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
+import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AnalyticsModule } from './analytics/analytics.module';
 import { AuthModule } from './auth/auth.module';
 import { CartModule } from './cart/cart.module';
@@ -9,7 +10,7 @@ import { AllExceptionsFilter } from './common/filters/all-exceptions.filter';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
 import { TransformInterceptor } from './common/interceptors/transform.interceptor';
-import configuration from './config/configuration';
+import configuration, { AppConfig } from './config/configuration';
 import { envValidationSchema } from './config/env.validation';
 import { PrismaModule } from './database';
 import { HealthModule } from './health/health.module';
@@ -33,6 +34,17 @@ import { UsersModule } from './users/users.module';
         // just the first one encountered.
         abortEarly: false,
       },
+    }),
+    ThrottlerModule.forRootAsync({
+      inject: [ConfigService],
+      useFactory: (configService: ConfigService<AppConfig, true>) => ({
+        throttlers: [
+          {
+            ttl: configService.get('throttle.ttlMs', { infer: true }),
+            limit: configService.get('throttle.limit', { infer: true }),
+          },
+        ],
+      }),
     }),
     PrismaModule,
     HealthModule,
@@ -59,9 +71,15 @@ import { UsersModule } from './users/users.module';
       provide: APP_INTERCEPTOR,
       useClass: TransformInterceptor,
     },
-    // Order matters: JwtAuthGuard populates request.user, RolesGuard reads
-    // it. Both are global — every route requires a valid staff JWT unless
-    // marked @Public(), and @Roles() further restricts by role on top.
+    // Order matters: ThrottlerGuard runs first so requests that are being
+    // rate-limited are rejected before doing any auth work — including
+    // on @Public() routes like login and the QR scan endpoint, which are
+    // unauthenticated and otherwise the easiest to hammer. JwtAuthGuard
+    // then populates request.user, and RolesGuard reads it.
+    {
+      provide: APP_GUARD,
+      useClass: ThrottlerGuard,
+    },
     {
       provide: APP_GUARD,
       useClass: JwtAuthGuard,

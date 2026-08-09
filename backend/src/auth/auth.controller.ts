@@ -6,17 +6,27 @@ import {
   HttpStatus,
   Post,
 } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import type { SafeUser } from '../users/safe-user';
 import { AuthService, LoginResult } from './auth.service';
 import { LoginDto } from './dto/login.dto';
 
+// Tighter than the global default — login is unauthenticated and the
+// prime target for credential-stuffing/brute-force, so it gets its own,
+// stricter budget regardless of what the general API limit is set to.
+const LOGIN_THROTTLE_TTL_MS = 60_000;
+const LOGIN_THROTTLE_LIMIT = 5;
+
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
   @Public()
+  @Throttle({
+    default: { ttl: LOGIN_THROTTLE_TTL_MS, limit: LOGIN_THROTTLE_LIMIT },
+  })
   @HttpCode(HttpStatus.OK)
   @Post('login')
   async login(@Body() dto: LoginDto): Promise<LoginResult> {

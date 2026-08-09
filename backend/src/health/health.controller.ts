@@ -1,5 +1,6 @@
 import { Controller, Get, VERSION_NEUTRAL } from '@nestjs/common';
 import { HealthCheck, HealthCheckService } from '@nestjs/terminus';
+import { SkipThrottle } from '@nestjs/throttler';
 import { Public } from '../common/decorators/public.decorator';
 import { PrismaHealthIndicator } from './prisma.health';
 
@@ -24,7 +25,10 @@ export class HealthController {
   ) {}
 
   // Infra probes don't carry a staff JWT — must stay reachable without one.
+  // Also exempt from rate limiting: orchestrators/uptime monitors poll
+  // this frequently by design, well above a normal client's request rate.
   @Public()
+  @SkipThrottle()
   @Get()
   @HealthCheck()
   check() {

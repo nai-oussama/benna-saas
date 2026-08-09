@@ -1,9 +1,17 @@
 import { Controller, Param, ParseUUIDPipe, Post, Res } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import type { Response } from 'express';
 import { Public } from '../common/decorators/public.decorator';
 import { CustomerSessionService } from '../customer-session/customer-session.service';
 import type { QrScanResult } from './qr.service';
 import { QrService } from './qr.service';
+
+// Tighter than the global default — qrToken is a UUID, but this
+// endpoint is unauthenticated and public, so it's the natural target
+// for a token-enumeration attempt. A real diner scans one QR code, not
+// dozens per minute.
+const QR_SCAN_THROTTLE_TTL_MS = 60_000;
+const QR_SCAN_THROTTLE_LIMIT = 20;
 
 /**
  * The QR code physically on a table encodes a frontend URL containing
@@ -20,6 +28,9 @@ export class QrController {
   ) {}
 
   @Public()
+  @Throttle({
+    default: { ttl: QR_SCAN_THROTTLE_TTL_MS, limit: QR_SCAN_THROTTLE_LIMIT },
+  })
   @Post(':qrToken/scan')
   async scan(
     @Param('qrToken', ParseUUIDPipe) qrToken: string,
