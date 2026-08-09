@@ -1,0 +1,190 @@
+"use client";
+
+import { useCallback, useState } from "react";
+import { Loader2, Plus, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import { PageHeader } from "@/components/staff/page-header";
+import { ApiError } from "@/lib/api/client";
+import { restaurantsApi } from "@/lib/api/restaurants";
+import { useAuth } from "@/lib/auth/auth-context";
+import { useAsync } from "@/lib/hooks/use-async";
+
+export default function AdminRestaurantsPage() {
+  const { token } = useAuth();
+  const fetchRestaurants = useCallback(
+    () => restaurantsApi.list(token as string),
+    [token],
+  );
+  const { data: restaurants, error, isLoading, refetch } =
+    useAsync(fetchRestaurants);
+
+  const [isCreateOpen, setIsCreateOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [currency, setCurrency] = useState("USD");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+
+  async function handleCreate(event: React.FormEvent) {
+    event.preventDefault();
+    if (!token) return;
+    setFormError(null);
+    setIsSaving(true);
+    try {
+      await restaurantsApi.create({ name, currency }, token);
+      toast.success("Restaurant created");
+      setIsCreateOpen(false);
+      setName("");
+      setCurrency("USD");
+      refetch();
+    } catch (err) {
+      setFormError(
+        err instanceof ApiError ? err.message : "Failed to create restaurant.",
+      );
+    } finally {
+      setIsSaving(false);
+    }
+  }
+
+  async function handleDelete(id: string) {
+    if (!token) return;
+    setDeletingId(id);
+    try {
+      await restaurantsApi.remove(id, token);
+      toast.success("Restaurant deleted");
+      refetch();
+    } catch (err) {
+      toast.error(
+        err instanceof ApiError ? err.message : "Failed to delete restaurant.",
+      );
+    } finally {
+      setDeletingId(null);
+    }
+  }
+
+  return (
+    <div>
+      <PageHeader
+        title="All Restaurants"
+        description="Platform-wide restaurant provisioning."
+        action={
+          <Dialog open={isCreateOpen} onOpenChange={setIsCreateOpen}>
+            <DialogTrigger render={<Button />}>
+              <Plus />
+              New restaurant
+            </DialogTrigger>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>New restaurant</DialogTitle>
+              </DialogHeader>
+              <form onSubmit={handleCreate} className="flex flex-col gap-4">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="new-name">Name</Label>
+                  <Input
+                    id="new-name"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="new-currency">Currency (ISO 4217)</Label>
+                  <Input
+                    id="new-currency"
+                    required
+                    maxLength={3}
+                    value={currency}
+                    onChange={(e) => setCurrency(e.target.value.toUpperCase())}
+                  />
+                </div>
+                {formError ? (
+                  <Alert variant="destructive">
+                    <AlertDescription>{formError}</AlertDescription>
+                  </Alert>
+                ) : null}
+                <DialogFooter>
+                  <Button type="submit" disabled={isSaving}>
+                    {isSaving ? <Loader2 className="animate-spin" /> : null}
+                    Create
+                  </Button>
+                </DialogFooter>
+              </form>
+            </DialogContent>
+          </Dialog>
+        }
+      />
+
+      {isLoading ? (
+        <div className="flex justify-center py-16">
+          <Loader2 className="size-6 animate-spin text-muted-foreground" />
+        </div>
+      ) : error ? (
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : restaurants && restaurants.length > 0 ? (
+        <div className="overflow-x-auto rounded-xl border">
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Currency</TableHead>
+                <TableHead>Address</TableHead>
+                <TableHead className="w-10" />
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {restaurants.map((restaurant) => (
+                <TableRow key={restaurant.id}>
+                  <TableCell className="font-medium">
+                    {restaurant.name}
+                  </TableCell>
+                  <TableCell>{restaurant.currency}</TableCell>
+                  <TableCell className="text-muted-foreground">
+                    {restaurant.address ?? "—"}
+                  </TableCell>
+                  <TableCell>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      disabled={deletingId === restaurant.id}
+                      onClick={() => handleDelete(restaurant.id)}
+                    >
+                      {deletingId === restaurant.id ? (
+                        <Loader2 className="animate-spin" />
+                      ) : (
+                        <Trash2 />
+                      )}
+                    </Button>
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </div>
+      ) : (
+        <p className="text-sm text-muted-foreground">No restaurants yet.</p>
+      )}
+    </div>
+  );
+}
