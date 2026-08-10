@@ -32,7 +32,15 @@ async function seedUser(
   label: string,
   role: StaffRole,
 ): Promise<FixtureUser> {
-  const email = `${label.toLowerCase()}-${role.toLowerCase()}-${restaurantId ?? 'admin'}-${randomUUID()}@example.test`;
+  // The local part has to stay under 64 characters or LoginDto's @IsEmail
+  // rejects it and every HTTP-level login in the suite 400s. Interpolating
+  // the full restaurantId *and* a full UUID blew past that, so uniqueness
+  // comes from a short random suffix instead — 16 hex chars is still far
+  // more than enough to keep parallel suites from colliding on the User
+  // email unique constraint.
+  const suffix = randomUUID().replace(/-/g, '').slice(0, 16);
+  const email =
+    `${label}-${role}-${suffix}@example.test`.toLowerCase();
 
   const user = await prisma.user.create({
     data: {

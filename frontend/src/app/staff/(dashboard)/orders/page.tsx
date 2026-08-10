@@ -1,12 +1,14 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { Loader2, RefreshCw } from "lucide-react";
+import { Loader2, ReceiptText, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { OrderCard } from "@/components/staff/order-card";
 import { PageHeader } from "@/components/staff/page-header";
+import { EmptyState } from "@/components/shared/empty-state";
+import { CardGridSkeleton } from "@/components/shared/loading-skeletons";
 import { ApiError } from "@/lib/api/client";
 import { restaurantsApi } from "@/lib/api/restaurants";
 import { staffOrdersApi } from "@/lib/api/staff-orders";
@@ -102,16 +104,22 @@ export default function StaffOrdersPage() {
         }
       />
 
-      <div className="mb-4 flex flex-wrap gap-1.5">
+      <div
+        role="group"
+        aria-label="Filter orders by status"
+        className="mb-4 flex flex-wrap gap-1.5"
+      >
         {FILTERS.map((f) => (
           <button
             key={f.value}
+            type="button"
+            aria-pressed={filter === f.value}
             onClick={() => setFilter(f.value)}
             className={cn(
-              "rounded-full border px-3 py-1 text-xs font-medium transition-colors",
+              "rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring",
               filter === f.value
                 ? "border-primary bg-primary text-primary-foreground"
-                : "border-border text-muted-foreground hover:bg-muted",
+                : "border-border text-muted-foreground hover:bg-muted hover:text-foreground",
             )}
           >
             {f.label}
@@ -120,9 +128,7 @@ export default function StaffOrdersPage() {
       </div>
 
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
-        </div>
+        <CardGridSkeleton />
       ) : error ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
@@ -162,7 +168,22 @@ export default function StaffOrdersPage() {
           })}
         </div>
       ) : (
-        <p className="text-sm text-muted-foreground">No orders found.</p>
+        <EmptyState
+          icon={ReceiptText}
+          title={filter === "ALL" ? "No orders yet" : "Nothing in this status"}
+          description={
+            filter === "ALL"
+              ? "Orders placed from a table's QR code will appear here as they come in."
+              : `No orders are currently ${formatOrderStatus(filter).toLowerCase()}.`
+          }
+          action={
+            filter === "ALL" ? null : (
+              <Button variant="outline" onClick={() => setFilter("ALL")}>
+                Show all orders
+              </Button>
+            )
+          }
+        />
       )}
     </div>
   );

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { Loader2 } from "lucide-react";
+import { CheckCircle2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -46,17 +46,27 @@ export function OrderReviewSection({ orderId }: { orderId: string }) {
 
   if (isLoading) {
     return (
-      <div className="flex justify-center py-6">
-        <Loader2 className="size-5 animate-spin text-muted-foreground" />
+      <div
+        role="status"
+        aria-busy="true"
+        className="flex justify-center rounded-xl border py-8"
+      >
+        <span className="sr-only">Loading your review</span>
+        <Loader2 aria-hidden className="size-5 animate-spin text-muted-foreground" />
       </div>
     );
   }
 
   if (review) {
     return (
-      <div className="rounded-xl border p-4">
-        <p className="mb-2 text-sm font-medium">Your review</p>
-        <StarRatingDisplay rating={review.rating} />
+      <div className="rounded-xl border bg-muted/30 p-4">
+        <div className="flex items-center gap-2">
+          <CheckCircle2 className="size-4 text-primary" />
+          <p className="text-sm font-medium">Thanks for your review</p>
+        </div>
+        <div className="mt-2">
+          <StarRatingDisplay rating={review.rating} />
+        </div>
         {review.comment ? (
           <p className="mt-2 text-sm text-muted-foreground">
             {review.comment}
@@ -71,12 +81,20 @@ export function OrderReviewSection({ orderId }: { orderId: string }) {
       onSubmit={handleSubmit}
       className="flex flex-col gap-3 rounded-xl border p-4"
     >
-      <p className="text-sm font-medium">How was everything?</p>
+      <div>
+        <p className="font-heading text-sm font-semibold">
+          How was everything?
+        </p>
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          Your feedback goes straight to the restaurant.
+        </p>
+      </div>
       <StarRatingInput value={rating} onChange={setRating} />
       <Textarea
         value={comment}
         onChange={(e) => setComment(e.target.value)}
         placeholder="Add a comment (optional)"
+        aria-label="Review comment"
         rows={2}
       />
       {error ? (
@@ -84,7 +102,7 @@ export function OrderReviewSection({ orderId }: { orderId: string }) {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : null}
-      <Button type="submit" disabled={isSubmitting}>
+      <Button type="submit" size="lg" disabled={isSubmitting}>
         {isSubmitting ? <Loader2 className="animate-spin" /> : null}
         Submit review
       </Button>

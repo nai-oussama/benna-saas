@@ -9,11 +9,18 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { Order } from '@prisma/client';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentCustomerSession } from '../common/decorators/current-customer-session.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import { CustomerSessionGuard } from '../common/guards/customer-session.guard';
 import type { CustomerSessionPayload } from '../customer-session/customer-session.service';
 import { OrdersService } from './orders.service';
+
+// Stricter than the global default — placing an order is public,
+// unauthenticated traffic and a real diner places at most a handful of
+// orders per session, never dozens per minute.
+const ORDER_CREATE_THROTTLE_TTL_MS = 60_000;
+const ORDER_CREATE_THROTTLE_LIMIT = 10;
 
 /**
  * Customer-facing order placement/status — "Place order, View order
@@ -27,6 +34,12 @@ import { OrdersService } from './orders.service';
 export class CustomerOrdersController {
   constructor(private readonly ordersService: OrdersService) {}
 
+  @Throttle({
+    default: {
+      ttl: ORDER_CREATE_THROTTLE_TTL_MS,
+      limit: ORDER_CREATE_THROTTLE_LIMIT,
+    },
+  })
   @Post()
   @HttpCode(HttpStatus.CREATED)
   create(

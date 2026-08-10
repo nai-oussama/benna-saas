@@ -50,10 +50,10 @@ export function QrScanClient({ qrToken }: { qrToken: string }) {
           </div>
         </>
       ) : (
-        <>
-          <Loader2 className="size-8 animate-spin text-muted-foreground" />
+        <div role="status" aria-busy="true" className="flex flex-col items-center gap-4">
+          <Loader2 aria-hidden className="size-8 animate-spin text-muted-foreground" />
           <p className="text-sm text-muted-foreground">Opening the menu…</p>
-        </>
+        </div>
       )}
     </div>
   );

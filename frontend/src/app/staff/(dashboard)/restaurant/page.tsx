@@ -10,6 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { PageHeader } from "@/components/staff/page-header";
+import { FormSkeleton } from "@/components/shared/loading-skeletons";
 import { restaurantsApi, type UpdateRestaurantInput } from "@/lib/api/restaurants";
 import { ApiError } from "@/lib/api/client";
 import type { Restaurant } from "@/lib/api/types";
@@ -60,9 +61,7 @@ export default function RestaurantSettingsPage() {
       />
 
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
-        </div>
+        <FormSkeleton />
       ) : error ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { Loader2, Pencil, Plus, Trash2 } from "lucide-react";
+import { FolderTree, Loader2, Pencil, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -25,6 +25,8 @@ import {
 } from "@/components/ui/table";
 import { ConfirmActionDialog } from "@/components/staff/confirm-action-dialog";
 import { PageHeader } from "@/components/staff/page-header";
+import { EmptyState } from "@/components/shared/empty-state";
+import { TableSkeleton } from "@/components/shared/loading-skeletons";
 import { categoriesApi } from "@/lib/api/categories";
 import { ApiError } from "@/lib/api/client";
 import type { Category } from "@/lib/api/types";
@@ -196,9 +198,7 @@ export default function CategoriesPage() {
       />
 
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
-        </div>
+        <TableSkeleton columns={3} />
       ) : error ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
@@ -248,7 +248,17 @@ export default function CategoriesPage() {
           </Table>
         </div>
       ) : (
-        <p className="text-sm text-muted-foreground">No categories yet.</p>
+        <EmptyState
+          icon={FolderTree}
+          title="No categories yet"
+          description="Categories group your menu items and set the order customers see them in."
+          action={
+            <Button onClick={openCreate}>
+              <Plus />
+              Add category
+            </Button>
+          }
+        />
       )}
     </div>
   );

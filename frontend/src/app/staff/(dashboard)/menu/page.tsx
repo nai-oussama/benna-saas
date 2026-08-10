@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { Loader2, Pencil, Plus, Trash2 } from "lucide-react";
+import { Loader2, Pencil, Plus, Trash2, UtensilsCrossed } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,8 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { ConfirmActionDialog } from "@/components/staff/confirm-action-dialog";
 import { PageHeader } from "@/components/staff/page-header";
+import { EmptyState } from "@/components/shared/empty-state";
+import { TableSkeleton } from "@/components/shared/loading-skeletons";
 import { categoriesApi } from "@/lib/api/categories";
 import { ApiError } from "@/lib/api/client";
 import { menuItemsApi } from "@/lib/api/menu-items";
@@ -348,9 +350,7 @@ export default function MenuItemsPage() {
       ) : null}
 
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
-        </div>
+        <TableSkeleton columns={5} />
       ) : error ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
@@ -406,7 +406,23 @@ export default function MenuItemsPage() {
           </Table>
         </div>
       ) : (
-        <p className="text-sm text-muted-foreground">No menu items yet.</p>
+        <EmptyState
+          icon={UtensilsCrossed}
+          title="No menu items yet"
+          description={
+            hasCategories
+              ? "Add your first dish — it'll show up on the customer menu straight away."
+              : "Create a category first, then add the dishes that belong to it."
+          }
+          action={
+            hasCategories ? (
+              <Button onClick={openCreate}>
+                <Plus />
+                Add item
+              </Button>
+            ) : null
+          }
+        />
       )}
     </div>
   );

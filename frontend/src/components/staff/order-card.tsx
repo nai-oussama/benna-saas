@@ -18,7 +18,9 @@ export function OrderCard({
     <Card size="sm">
       <CardContent className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="font-medium">Table {tableLabel}</span>
+          <span className="font-heading font-semibold">
+            Table {tableLabel}
+          </span>
           <OrderStatusBadge status={order.status} />
         </div>
         <p className="text-xs text-muted-foreground">
@@ -28,10 +30,15 @@ export function OrderCard({
           {order.items.map((item) => (
             <li key={item.id}>
               <div className="flex justify-between gap-2">
-                <span>
-                  {item.quantity}× {item.name}
+                <span className="min-w-0">
+                  {/* The quantity is the number kitchen staff scan for
+                      first, so it gets the weight rather than the name. */}
+                  <span className="font-semibold tabular-nums">
+                    {item.quantity}×
+                  </span>{" "}
+                  {item.name}
                 </span>
-                <span className="text-muted-foreground">
+                <span className="shrink-0 text-muted-foreground tabular-nums">
                   {formatMoney(
                     (Number(item.price) * item.quantity).toFixed(2),
                     currency,
@@ -39,14 +46,18 @@ export function OrderCard({
                 </span>
               </div>
               {item.notes ? (
-                <p className="text-xs text-muted-foreground">{item.notes}</p>
+                <p className="mt-0.5 border-l-2 border-brand-yellow/60 pl-2 text-xs text-muted-foreground">
+                  {item.notes}
+                </p>
               ) : null}
             </li>
           ))}
         </ul>
         <div className="flex items-center justify-between border-t pt-2 text-sm font-medium">
           <span>Total</span>
-          <span>{formatMoney(order.total, currency)}</span>
+          <span className="tabular-nums">
+            {formatMoney(order.total, currency)}
+          </span>
         </div>
         {footer}
       </CardContent>

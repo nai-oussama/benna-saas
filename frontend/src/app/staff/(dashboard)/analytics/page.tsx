@@ -4,7 +4,6 @@ import { useCallback, useEffect } from "react";
 import {
   CalendarDays,
   DollarSign,
-  Loader2,
   Receipt,
   RefreshCw,
   TrendingDown,
@@ -12,9 +11,20 @@ import {
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { BarList } from "@/components/staff/bar-list";
 import { PageHeader } from "@/components/staff/page-header";
 import { StatCard } from "@/components/staff/stat-card";
+import {
+  ChartCardSkeleton,
+  StatCardsSkeleton,
+} from "@/components/shared/loading-skeletons";
 import { RoleGate } from "@/lib/auth/require-auth";
 import { analyticsApi } from "@/lib/api/analytics";
 import { restaurantsApi } from "@/lib/api/restaurants";
@@ -64,8 +74,12 @@ function AnalyticsContent() {
       />
 
       {isLoading && !dashboard ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
+        <div className="flex flex-col gap-6">
+          <StatCardsSkeleton />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <ChartCardSkeleton />
+            <ChartCardSkeleton />
+          </div>
         </div>
       ) : error && !dashboard ? (
         <Alert variant="destructive">
@@ -100,70 +114,48 @@ function AnalyticsContent() {
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
-                  <TrendingUp className="size-4 text-emerald-600" />
+                  <TrendingUp className="size-4 text-chart-1" />
                   Best sellers this month
                 </CardTitle>
+                <CardDescription>
+                  Units sold across paid orders, highest first.
+                </CardDescription>
               </CardHeader>
               <CardContent>
-                {dashboard.bestSellingItems.length > 0 ? (
-                  <ol className="flex flex-col gap-2">
-                    {dashboard.bestSellingItems.map((item, index) => (
-                      <li
-                        key={item.menuItemId}
-                        className="flex items-center justify-between text-sm"
-                      >
-                        <span>
-                          <span className="mr-2 text-muted-foreground">
-                            {index + 1}.
-                          </span>
-                          {item.name}
-                        </span>
-                        <span className="font-medium">
-                          {item.quantitySold} sold
-                        </span>
-                      </li>
-                    ))}
-                  </ol>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    No paid orders yet this month.
-                  </p>
-                )}
+                <BarList
+                  accent="primary"
+                  valueSuffix="sold"
+                  emptyMessage="No paid orders yet this month."
+                  data={dashboard.bestSellingItems.map((item) => ({
+                    id: item.menuItemId,
+                    label: item.name,
+                    value: item.quantitySold,
+                  }))}
+                />
               </CardContent>
             </Card>
 
             <Card>
               <CardHeader>
                 <CardTitle className="flex items-center gap-2">
-                  <TrendingDown className="size-4 text-muted-foreground" />
+                  <TrendingDown className="size-4 text-chart-2" />
                   Worst sellers this month
                 </CardTitle>
+                <CardDescription>
+                  Units sold across paid orders, lowest first.
+                </CardDescription>
               </CardHeader>
               <CardContent>
-                {dashboard.worstSellingItems.length > 0 ? (
-                  <ol className="flex flex-col gap-2">
-                    {dashboard.worstSellingItems.map((item, index) => (
-                      <li
-                        key={item.menuItemId}
-                        className="flex items-center justify-between text-sm"
-                      >
-                        <span>
-                          <span className="mr-2 text-muted-foreground">
-                            {index + 1}.
-                          </span>
-                          {item.name}
-                        </span>
-                        <span className="font-medium">
-                          {item.quantitySold} sold
-                        </span>
-                      </li>
-                    ))}
-                  </ol>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    No paid orders yet this month.
-                  </p>
-                )}
+                <BarList
+                  accent="amber"
+                  valueSuffix="sold"
+                  emptyMessage="No paid orders yet this month."
+                  data={dashboard.worstSellingItems.map((item) => ({
+                    id: item.menuItemId,
+                    label: item.name,
+                    value: item.quantitySold,
+                  }))}
+                />
               </CardContent>
             </Card>
           </div>

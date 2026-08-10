@@ -12,14 +12,22 @@ export function StarRatingDisplay({
   className?: string;
 }) {
   return (
-    <div className={cn("flex items-center gap-0.5", className)}>
+    // The filled-star count is the entire content here, so the group
+    // carries the label and the individual stars are decorative — five
+    // separate "star" announcements would say nothing about the rating.
+    <div
+      role="img"
+      aria-label={`${rating} out of 5 stars`}
+      className={cn("flex items-center gap-0.5", className)}
+    >
       {[1, 2, 3, 4, 5].map((value) => (
         <Star
           key={value}
+          aria-hidden
           className={cn(
             "size-4",
             value <= rating
-              ? "fill-amber-400 text-amber-400"
+              ? "fill-brand-yellow text-brand-yellow"
               : "fill-none text-muted-foreground/40",
           )}
         />
@@ -37,20 +45,30 @@ export function StarRatingInput({
   onChange: (value: number) => void;
 }) {
   return (
-    <div className="flex items-center gap-1">
+    // Radiogroup rather than five toggle buttons: picking a rating is a
+    // single choice out of five, and that's what assistive tech should
+    // hear ("3 stars, selected, 3 of 5") when tabbing through the form.
+    <div
+      role="radiogroup"
+      aria-label="Rating out of 5 stars"
+      className="flex items-center gap-1"
+    >
       {[1, 2, 3, 4, 5].map((star) => (
         <button
           key={star}
           type="button"
+          role="radio"
+          aria-checked={star === value}
           aria-label={`${star} star${star > 1 ? "s" : ""}`}
           onClick={() => onChange(star)}
-          className="p-0.5"
+          className="rounded-md p-0.5 transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring motion-reduce:transition-none motion-reduce:hover:scale-100"
         >
           <Star
+            aria-hidden
             className={cn(
               "size-8 transition-colors",
               star <= value
-                ? "fill-amber-400 text-amber-400"
+                ? "fill-brand-yellow text-brand-yellow"
                 : "fill-none text-muted-foreground/40",
             )}
           />

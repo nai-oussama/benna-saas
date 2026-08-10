@@ -29,6 +29,14 @@ import { useAuth } from "@/lib/auth/auth-context";
 import type { Table } from "@/lib/api/types";
 
 function scanUrlFor(qrToken: string): string {
+  // Set in .env.local for LAN testing (e.g. scanning from a phone) — a
+  // QR code baked with "localhost" resolves to the scanning device, not
+  // this machine. Falls back to the browser origin so plain Mac-only
+  // testing keeps working with no config.
+  const configuredBaseUrl = process.env.NEXT_PUBLIC_APP_BASE_URL;
+  if (configuredBaseUrl) {
+    return `${configuredBaseUrl.replace(/\/+$/, "")}/t/${qrToken}`;
+  }
   if (typeof window === "undefined") return "";
   return `${window.location.origin}/t/${qrToken}`;
 }

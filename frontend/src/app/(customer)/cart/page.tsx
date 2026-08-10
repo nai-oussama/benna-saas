@@ -7,6 +7,7 @@ import { Loader2, Minus, Plus, ShoppingBag, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
+import { EmptyState } from "@/components/shared/empty-state";
 import { SessionExpiredState } from "@/components/customer/session-expired";
 import { cartApi } from "@/lib/api/cart";
 import { ApiError } from "@/lib/api/client";
@@ -94,17 +95,18 @@ export default function CartPage() {
 
   if (!cart || cart.items.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-24 text-center">
-        <ShoppingBag className="size-10 text-muted-foreground" />
-        <div>
-          <p className="font-medium">Your cart is empty</p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Add something from the menu to get started.
-          </p>
-        </div>
-        <Button render={<Link href="/menu" />} className="mt-2">
-          Browse menu
-        </Button>
+      <div className="flex flex-1 items-center justify-center p-4">
+        <EmptyState
+          icon={ShoppingBag}
+          title="Your cart is empty"
+          description="Add something from the menu to get started."
+          className="w-full"
+          action={
+            <Button nativeButton={false} render={<Link href="/menu" />}>
+              Browse menu
+            </Button>
+          }
+        />
       </div>
     );
   }

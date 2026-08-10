@@ -12,6 +12,7 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CartItem } from '@prisma/client';
+import { Throttle } from '@nestjs/throttler';
 import { CurrentCustomerSession } from '../common/decorators/current-customer-session.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import { CustomerSessionGuard } from '../common/guards/customer-session.guard';
@@ -20,6 +21,13 @@ import { CartService } from './cart.service';
 import type { CartSummary } from './cart.service';
 import { AddCartItemDto } from './dto/add-cart-item.dto';
 import { UpdateCartItemDto } from './dto/update-cart-item.dto';
+
+// Stricter than the global default — this is public, unauthenticated
+// traffic, and cart mutations have no legitimate reason to be called at
+// a high rate from one IP (see qr.controller.ts for the same reasoning
+// applied to the scan endpoint).
+const CART_MUTATION_THROTTLE_TTL_MS = 60_000;
+const CART_MUTATION_THROTTLE_LIMIT = 60;
 
 /**
  * Customer-facing cart — "Add items, Remove items, Increase/decrease
@@ -41,6 +49,12 @@ export class CartController {
     return this.cartService.getCart(session.sessionId);
   }
 
+  @Throttle({
+    default: {
+      ttl: CART_MUTATION_THROTTLE_TTL_MS,
+      limit: CART_MUTATION_THROTTLE_LIMIT,
+    },
+  })
   @Post('items')
   addItem(
     @CurrentCustomerSession() session: CustomerSessionPayload,
@@ -49,6 +63,12 @@ export class CartController {
     return this.cartService.addItem(session, dto);
   }
 
+  @Throttle({
+    default: {
+      ttl: CART_MUTATION_THROTTLE_TTL_MS,
+      limit: CART_MUTATION_THROTTLE_LIMIT,
+    },
+  })
   @Patch('items/:id')
   updateItem(
     @CurrentCustomerSession() session: CustomerSessionPayload,
@@ -58,6 +78,12 @@ export class CartController {
     return this.cartService.updateItem(session.sessionId, id, dto);
   }
 
+  @Throttle({
+    default: {
+      ttl: CART_MUTATION_THROTTLE_TTL_MS,
+      limit: CART_MUTATION_THROTTLE_LIMIT,
+    },
+  })
   @Delete('items/:id')
   @HttpCode(HttpStatus.NO_CONTENT)
   removeItem(

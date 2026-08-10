@@ -14,7 +14,7 @@ export interface AppConfig {
     url: string;
   };
   cors: {
-    origin: string;
+    origin: string | string[];
   };
   throttle: {
     ttlMs: number;
@@ -30,6 +30,22 @@ export interface AppConfig {
   };
 }
 
+// CORS_ORIGIN is comma-separated (see .env.example) so local dev can
+// allow both "http://localhost:3001" (Mac browser) and a LAN IP
+// (phone on the same Wi-Fi) at once. A single origin passes through
+// unchanged. Deliberately no "*" fallback: main.ts always sets
+// credentials:true (required for the signed customer session cookie),
+// and browsers reject a wildcard origin combined with credentials — so
+// an operator who forgets to set CORS_ORIGIN in production would get a
+// silently broken API rather than an accidentally wide-open one.
+function parseCorsOrigin(raw: string): string | string[] {
+  const origins = raw
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+  return origins.length > 1 ? origins : raw;
+}
+
 export default (): AppConfig => ({
   env: process.env.NODE_ENV ?? 'development',
   port: parseInt(process.env.PORT ?? '3000', 10),
@@ -38,7 +54,7 @@ export default (): AppConfig => ({
     url: process.env.DATABASE_URL ?? '',
   },
   cors: {
-    origin: process.env.CORS_ORIGIN ?? '*',
+    origin: parseCorsOrigin(process.env.CORS_ORIGIN ?? 'http://localhost:3001'),
   },
   throttle: {
     ttlMs: parseInt(process.env.THROTTLE_TTL_MS ?? '60000', 10),

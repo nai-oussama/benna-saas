@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, Wifi, WifiOff } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
+import { LiveIndicator } from "@/components/shared/live-indicator";
+import { KitchenBoardSkeleton } from "@/components/shared/loading-skeletons";
 import { OrderCard } from "@/components/staff/order-card";
 import { PageHeader } from "@/components/staff/page-header";
 import { ApiError } from "@/lib/api/client";
@@ -108,27 +110,11 @@ export default function KitchenDashboardPage() {
       <PageHeader
         title="Kitchen"
         description="Orders sorted oldest first. Move each order forward as it's worked."
-        action={
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            {isConnected ? (
-              <>
-                <Wifi className="size-3.5 text-emerald-600" />
-                Live
-              </>
-            ) : (
-              <>
-                <WifiOff className="size-3.5" />
-                Connecting…
-              </>
-            )}
-          </span>
-        }
+        action={<LiveIndicator isConnected={isConnected} />}
       />
 
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
-        </div>
+        <KitchenBoardSkeleton columns={COLUMNS.length} />
       ) : error ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>

@@ -98,9 +98,16 @@ export class AnalyticsService {
 
     // Joined back to the *current* MenuItem name for display, not the
     // historical snapshot on OrderItem — the item may have been renamed
-    // since some of the orders being aggregated were placed.
+    // since some of the orders being aggregated were placed. The `id`
+    // list is already tenant-scoped (derived from a restaurantId-filtered
+    // groupBy above), but restaurantId is repeated here defensively so
+    // this query still fails a "does every tenant-model query filter by
+    // restaurantId" check on its own, independent of the query above it.
     const menuItems = await this.prisma.menuItem.findMany({
-      where: { id: { in: grouped.map((group) => group.menuItemId) } },
+      where: {
+        id: { in: grouped.map((group) => group.menuItemId) },
+        restaurantId,
+      },
       select: { id: true, name: true },
     });
     const nameById = new Map(menuItems.map((item) => [item.id, item.name]));

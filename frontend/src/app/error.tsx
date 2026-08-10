@@ -25,7 +25,9 @@ export default function GlobalError({
         <Button variant="outline" onClick={reset}>
           Try again
         </Button>
-        <Button render={<Link href="/" />}>Go home</Button>
+        <Button nativeButton={false} render={<Link href="/" />}>
+          Go home
+        </Button>
       </div>
     </div>
   );

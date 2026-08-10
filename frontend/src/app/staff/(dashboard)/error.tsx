@@ -32,7 +32,9 @@ export default function StaffDashboardError({
         <Button variant="outline" onClick={reset}>
           Try again
         </Button>
-        <Button render={<Link href="/staff" />}>Back to dashboard</Button>
+        <Button nativeButton={false} render={<Link href="/staff" />}>
+          Back to dashboard
+        </Button>
       </div>
     </div>
   );

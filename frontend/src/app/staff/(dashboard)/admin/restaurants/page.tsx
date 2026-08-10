@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { Loader2, Plus, Trash2 } from "lucide-react";
+import { Loader2, Plus, Store, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -23,13 +23,17 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { ConfirmActionDialog } from "@/components/staff/confirm-action-dialog";
 import { PageHeader } from "@/components/staff/page-header";
+import { EmptyState } from "@/components/shared/empty-state";
+import { TableSkeleton } from "@/components/shared/loading-skeletons";
 import { ApiError } from "@/lib/api/client";
 import { restaurantsApi } from "@/lib/api/restaurants";
 import { useAuth } from "@/lib/auth/auth-context";
+import { RoleGate } from "@/lib/auth/require-auth";
 import { useAsync } from "@/lib/hooks/use-async";
 
-export default function AdminRestaurantsPage() {
+function AdminRestaurantsContent() {
   const { token } = useAuth();
   const fetchRestaurants = useCallback(
     () => restaurantsApi.list(token as string),
@@ -135,9 +139,7 @@ export default function AdminRestaurantsPage() {
       />
 
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
-        </div>
+        <TableSkeleton columns={4} />
       ) : error ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
@@ -164,18 +166,19 @@ export default function AdminRestaurantsPage() {
                     {restaurant.address ?? "—"}
                   </TableCell>
                   <TableCell>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      disabled={deletingId === restaurant.id}
-                      onClick={() => handleDelete(restaurant.id)}
-                    >
-                      {deletingId === restaurant.id ? (
-                        <Loader2 className="animate-spin" />
-                      ) : (
-                        <Trash2 />
-                      )}
-                    </Button>
+                    <ConfirmActionDialog
+                      triggerContent={
+                        deletingId === restaurant.id ? (
+                          <Loader2 className="animate-spin" />
+                        ) : (
+                          <Trash2 />
+                        )
+                      }
+                      title="Delete this restaurant?"
+                      description={`This permanently removes "${restaurant.name}" and all of its tables, menu, and orders. This can't be undone.`}
+                      confirmLabel="Delete"
+                      onConfirm={() => handleDelete(restaurant.id)}
+                    />
                   </TableCell>
                 </TableRow>
               ))}
@@ -183,8 +186,26 @@ export default function AdminRestaurantsPage() {
           </Table>
         </div>
       ) : (
-        <p className="text-sm text-muted-foreground">No restaurants yet.</p>
+        <EmptyState
+          icon={Store}
+          title="No restaurants yet"
+          description="Create the first tenant — its Owner can then set up tables, menu, and staff."
+          action={
+            <Button onClick={() => setIsCreateOpen(true)}>
+              <Plus />
+              New restaurant
+            </Button>
+          }
+        />
       )}
     </div>
+  );
+}
+
+export default function AdminRestaurantsPage() {
+  return (
+    <RoleGate roles={["SYSTEM_ADMIN"]}>
+      <AdminRestaurantsContent />
+    </RoleGate>
   );
 }

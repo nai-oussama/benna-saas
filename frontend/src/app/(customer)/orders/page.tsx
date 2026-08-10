@@ -2,7 +2,11 @@
 
 import { useCallback } from "react";
 import Link from "next/link";
-import { ChevronRight, Loader2 } from "lucide-react";
+import { ChevronRight, ReceiptText } from "lucide-react";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/shared/empty-state";
+import { ListSkeleton } from "@/components/shared/loading-skeletons";
 import { OrderStatusBadge } from "@/components/shared/order-status-badge";
 import { SessionExpiredState } from "@/components/customer/session-expired";
 import { customerOrdersApi } from "@/lib/api/customer-orders";
@@ -27,11 +31,11 @@ export default function CustomerOrdersPage() {
       <h1 className="font-heading text-lg font-semibold">Your orders</h1>
 
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
-        </div>
+        <ListSkeleton count={3} />
       ) : error ? (
-        <p className="py-16 text-center text-sm text-destructive">{error}</p>
+        <Alert variant="destructive">
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
       ) : orders && orders.length > 0 ? (
         <div className="flex flex-col gap-2">
           {orders.map((order) => (
@@ -58,9 +62,16 @@ export default function CustomerOrdersPage() {
           ))}
         </div>
       ) : (
-        <p className="py-16 text-center text-sm text-muted-foreground">
-          You haven&apos;t placed any orders yet.
-        </p>
+        <EmptyState
+          icon={ReceiptText}
+          title="No orders yet"
+          description="Anything you order from this table will show up here so you can track it."
+          action={
+            <Button nativeButton={false} render={<Link href="/menu" />}>
+              Browse the menu
+            </Button>
+          }
+        />
       )}
     </div>
   );

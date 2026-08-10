@@ -23,8 +23,8 @@ export const envValidationSchema = Joi.object({
       'DATABASE_URL is required (e.g. postgresql://user:pass@host:5432/dbname)',
   }),
 
-  // CORS
-  CORS_ORIGIN: Joi.string().default('*'),
+  // CORS. Deliberately no "*" default — see configuration.ts.
+  CORS_ORIGIN: Joi.string().default('http://localhost:3001'),
 
   // Throttling / rate limiting defaults
   THROTTLE_TTL_MS: Joi.number().default(60000),

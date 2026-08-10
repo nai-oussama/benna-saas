@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Loader2, Wifi, WifiOff } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { OrderReviewSection } from "@/components/customer/order-review-section";
 import { OrderStatusTimeline } from "@/components/customer/order-status-timeline";
 import { SessionExpiredState } from "@/components/customer/session-expired";
+import { LiveIndicator } from "@/components/shared/live-indicator";
 import { customerOrdersApi } from "@/lib/api/customer-orders";
 import { useCustomer } from "@/lib/customer/customer-provider";
 import { useAsync } from "@/lib/hooks/use-async";
@@ -75,19 +76,7 @@ export function OrderStatusClient({ orderId }: { orderId: string }) {
             Placed {formatDateTime(order.createdAt)}
           </p>
         </div>
-        <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-          {isConnected ? (
-            <>
-              <Wifi className="size-3.5 text-emerald-600" />
-              Live
-            </>
-          ) : (
-            <>
-              <WifiOff className="size-3.5" />
-              Connecting…
-            </>
-          )}
-        </span>
+        <LiveIndicator isConnected={isConnected} />
       </div>
 
       <OrderStatusTimeline status={order.status} />

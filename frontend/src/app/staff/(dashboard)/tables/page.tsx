@@ -26,6 +26,8 @@ import {
 } from "@/components/ui/table";
 import { ConfirmActionDialog } from "@/components/staff/confirm-action-dialog";
 import { PageHeader } from "@/components/staff/page-header";
+import { EmptyState } from "@/components/shared/empty-state";
+import { TableSkeleton } from "@/components/shared/loading-skeletons";
 import { TableQrDialog } from "@/components/staff/table-qr-dialog";
 import { ApiError } from "@/lib/api/client";
 import { tablesApi } from "@/lib/api/tables";
@@ -128,9 +130,7 @@ export default function TablesPage() {
       />
 
       {isLoading ? (
-        <div className="flex justify-center py-16">
-          <Loader2 className="size-6 animate-spin text-muted-foreground" />
-        </div>
+        <TableSkeleton columns={3} />
       ) : error ? (
         <Alert variant="destructive">
           <AlertDescription>{error}</AlertDescription>
@@ -155,9 +155,13 @@ export default function TablesPage() {
                     <Badge
                       className={cn(
                         "border-transparent",
+                        // Same language as OrderStatusBadge: the active
+                        // state carries the brand accent, the idle state
+                        // stays neutral so occupied tables are what the
+                        // eye lands on.
                         table.status === "OCCUPIED"
-                          ? "bg-amber-100 text-amber-900 dark:bg-amber-500/15 dark:text-amber-400"
-                          : "bg-emerald-100 text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-400",
+                          ? "bg-brand-yellow/20 text-amber-900 dark:bg-brand-yellow/15 dark:text-brand-yellow"
+                          : "bg-muted text-muted-foreground",
                       )}
                     >
                       {table.status === "OCCUPIED" ? "Occupied" : "Free"}
@@ -187,9 +191,17 @@ export default function TablesPage() {
           </TableEl>
         </div>
       ) : (
-        <p className="text-sm text-muted-foreground">
-          No tables yet. Add one to generate its QR code.
-        </p>
+        <EmptyState
+          icon={QrCode}
+          title="No tables yet"
+          description="Add a table and we'll generate the QR code customers scan to start ordering from it."
+          action={
+            <Button onClick={() => setIsCreateOpen(true)}>
+              <Plus />
+              Add table
+            </Button>
+          }
+        />
       )}
 
       {qrTable ? (

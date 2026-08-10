@@ -5,5 +5,9 @@
   "testRegex": ".e2e-spec.ts$",
   "transform": {
     "^.+\\.(t|j)s$": "ts-jest"
-  }
+  },
+  "_comment_maxWorkers": "Every suite seeds and tears down tenants in the same Postgres database, so running them in parallel workers makes concurrent restaurant deletes deadlock (Postgres 40P01) against each other's cascade. These are integration tests against shared state, not isolated units — they run serially.",
+  "maxWorkers": 1,
+  "_comment_testTimeout": "Seeding a tenant hashes passwords with bcrypt, which is deliberately slow; the default 5s hook timeout is not enough for a multi-tenant beforeAll.",
+  "testTimeout": 30000
 }
