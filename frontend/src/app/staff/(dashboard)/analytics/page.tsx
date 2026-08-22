@@ -31,7 +31,7 @@ import { restaurantsApi } from "@/lib/api/restaurants";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useStaffRestaurantId } from "@/lib/auth/use-staff-restaurant";
 import { useAsync } from "@/lib/hooks/use-async";
-import { formatMoney } from "@/lib/format";
+import { DEFAULT_CURRENCY, formatMoney } from "@/lib/format";
 
 const POLL_INTERVAL_MS = 30_000;
 
@@ -51,7 +51,7 @@ function AnalyticsContent() {
     [restaurantId, token],
   );
   const { data: restaurant } = useAsync(fetchRestaurant);
-  const currency = restaurant?.currency ?? "USD";
+  const currency = restaurant?.currency ?? DEFAULT_CURRENCY;
 
   // Manager Dashboard is polling-only, not a live socket feed — see
   // "Realtime Updates (Scope Clarified)" in PROJECT_REQUIREMENTS.md.

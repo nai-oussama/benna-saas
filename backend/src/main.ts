@@ -1,6 +1,7 @@
 import { Logger, ValidationPipe, VersioningType } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import compression from 'compression';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
@@ -10,7 +11,9 @@ import { AppConfig } from './config/configuration';
 async function bootstrap(): Promise<void> {
   const logger = new Logger('Bootstrap');
 
-  const app = await NestFactory.create(AppModule, {
+  // Typed as the Express app so uploaded images can be served as static
+  // assets (see useStaticAssets below).
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     // Buffer logs until our own logger takes over (avoids losing early
     // startup logs, which matters when debugging boot failures).
     bufferLogs: true,
@@ -21,10 +24,40 @@ async function bootstrap(): Promise<void> {
   const apiPrefix = configService.get('apiPrefix', { infer: true });
   const corsOrigin = configService.get('cors.origin', { infer: true });
   const env = configService.get('env', { infer: true });
+  const uploadDirectory = configService.get('uploads.directory', {
+    infer: true,
+  });
+
+  // What to believe about X-Forwarded-For. Off unless TRUST_PROXY says
+  // otherwise, and it must say otherwise in any deployment with a load
+  // balancer or TLS terminator in front — see configuration.ts.
+  //
+  // This one line decides whether every rate limit in the app works.
+  // ThrottlerGuard counts per `req.ip`, and with no proxy configured
+  // Express reports the socket peer — which behind a balancer is the
+  // balancer, identically for every caller on the internet. The
+  // carefully-sized per-route budgets (5 logins/min, 3 password resets
+  // /hour, 20 QR scans/min) then stop being per-caller at all and become
+  // one shared bucket: a single abuser exhausts the allowance for every
+  // real customer at once, and no attacker is distinguishable from any
+  // other. It also fixes `request.protocol`, which UploadsController
+  // reads to build image URLs and which reports "http" behind a TLS
+  // terminator without it.
+  app.set('trust proxy', configService.get('trustProxy', { infer: true }));
 
   // Security headers (CSP, X-Frame-Options, HSTS, etc.) — non-negotiable
   // for any production API.
-  app.use(helmet());
+  //
+  // crossOriginResourcePolicy is relaxed to cross-origin because the
+  // frontend is served from a different port/host than this API, and
+  // helmet's same-origin default makes the browser refuse to render
+  // <img src> pointing at /uploads. It only affects who may *embed* our
+  // static images; every JSON route is still governed by CORS above.
+  app.use(
+    helmet({
+      crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }),
+  );
 
   // Response compression — meaningful bandwidth savings on JSON payloads
   // at near-zero cost.
@@ -63,6 +96,21 @@ async function bootstrap(): Promise<void> {
   app.enableVersioning({
     type: VersioningType.URI,
     defaultVersion: '1',
+  });
+
+  // Uploaded images, served straight from disk at /uploads/<file>.
+  // Deliberately outside the versioned API prefix: these are static
+  // assets whose URLs are stored in the database (Restaurant.logoUrl,
+  // MenuItem.imageUrl), and a stored URL must not break the day the API
+  // moves to /v2. Filenames are server-generated UUIDs, so nothing here
+  // is guessable or traversable.
+  app.useStaticAssets(uploadDirectory, {
+    prefix: '/uploads',
+    index: false,
+    // A year: the filename changes whenever the file does, so a cached
+    // copy can never be stale.
+    maxAge: '1y',
+    immutable: true,
   });
 
   // Graceful shutdown: let Nest run onModuleDestroy hooks (closes the

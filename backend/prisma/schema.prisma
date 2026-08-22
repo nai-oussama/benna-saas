@@ -31,11 +31,42 @@ datasource db {
 // Staff role, enforced via NestJS route guards (hardcoded per-role checks,
 // not a dynamic permission engine — see "Role Enforcement (MVP)").
 // SYSTEM_ADMIN is the only role not scoped to a single restaurant.
+//
+// SERVER is the hall/waiting staff role: it works the floor rather than
+// the pass, so it answers table calls (see ServerCall) and owns the
+// Ready -> Served -> Paid end of the order lifecycle. It is also the only
+// role a restaurant may hold more than one of — see User.roleSlot.
 enum StaffRole {
   KITCHEN_STAFF
+  SERVER
   MANAGER
   OWNER
   SYSTEM_ADMIN
+}
+
+// The two single-use, emailed links a staff account can be sent. Both are
+// stored as AuthToken rows so they share one expiry/consumption mechanism
+// — see the model below for why the raw token is never persisted.
+//
+// EMAIL_VERIFICATION proves the address on a new account is reachable.
+// PASSWORD_RESET is the "I forgot it" path, and is also what an Owner
+// sends an employee who has lost their own password.
+enum AuthTokenType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+// A customer at a table pressing "call the server" — the case where the
+// menu doesn't have what they want, the food isn't right, or they simply
+// need a person. Deliberately a two-state flag and not a message thread:
+// the buzzer's whole job is to get somebody walking to the table.
+//
+// ACKNOWLEDGED is terminal. A table that needs the server again raises a
+// new call rather than reopening the old one, so "how many times did
+// table 4 need us tonight" stays answerable from the row count.
+enum ServerCallStatus {
+  OPEN
+  ACKNOWLEDGED
 }
 
 // Derived from whether the table has an active (non-terminal) order —
@@ -55,6 +86,17 @@ enum TableStatus {
 //   Paid       -> (terminal)
 //   Cancelled  -> (terminal)
 // "Active" for table-occupancy purposes means anything except Paid/Cancelled.
+// How the order reached the kitchen. DINE_IN is the QR-scan flow: a
+// session bound to a table, placed from the customer app. DELIVERY comes
+// from the public listing with no scan and no session at all, so it
+// carries the customer's own name/phone/address instead of a tableId —
+// the two are mutually exclusive, and every consumer that touches one
+// must tolerate the other (see Order below).
+enum OrderType {
+  DINE_IN
+  DELIVERY
+}
+
 enum OrderStatus {
   PENDING
   ACCEPTED
@@ -63,6 +105,78 @@ enum OrderStatus {
   SERVED
   PAID
   CANCELLED
+}
+
+// The single plan the platform sells. An enum rather than a free string
+// so "which plan is this?" can never drift into a typo, and so adding a
+// second tier later is a migration that the compiler walks us through.
+enum SubscriptionPlan {
+  PRO
+}
+
+// Where a restaurant's billing stands right now.
+//
+//   TRIAL     — inside its one 15-day free trial.
+//   ACTIVE    — a payment was approved; paid through `expiresAt`.
+//   EXPIRED   — the trial or the paid period ran out. Nothing is
+//               deleted; the restaurant simply stops being served.
+//   SUSPENDED — switched off by a platform admin, independent of dates
+//               (abuse, chargeback, dispute). Only an admin clears it.
+//
+// TRIAL and ACTIVE are *stored* states; whether they still entitle
+// anything is decided against `now` on every read — see
+// SubscriptionsService.resolve(), which also writes the lapse back so
+// the stored row catches up without a scheduler.
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  EXPIRED
+  SUSPENDED
+}
+
+// Manual EDahabia transfer, verified by a human. Deliberately the only
+// member: there is no official Edahabia/SATIM merchant API in this
+// build, and inventing an unofficial one would be worse than the manual
+// flow it replaced. A real gateway integration would add a member here.
+enum PaymentMethod {
+  EDAHABIA
+}
+
+// A proof upload is evidence, never an activation: a payment enters
+// PENDING and only a SYSTEM_ADMIN's review moves it out. Both terminal
+// states record who decided and when (see Payment.reviewedById).
+enum PaymentStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+// The kinds of business-identity signal a trial is claimed against —
+// see TrialClaim. Deliberately more than one, and deliberately not the
+// restaurant name on its own: the whole point is that changing the name
+// and the owner's email is not enough to earn a second free trial.
+enum BusinessSignalType {
+  /// The restaurant's phone number, reduced to its national digits.
+  PHONE
+  /// Normalized "name @ address", for a business that gave an address.
+  NAME_ADDRESS
+  /// The Owner account's email, canonicalized (dots and +tags stripped).
+  OWNER_EMAIL
+}
+
+// Everything worth being able to answer "who did this, and when?" about
+// a subscription later. Written by the services, never by a client.
+enum SubscriptionEventType {
+  TRIAL_STARTED
+  TRIAL_DENIED
+  TRIAL_EXPIRED
+  PAYMENT_SUBMITTED
+  PAYMENT_APPROVED
+  PAYMENT_REJECTED
+  SUBSCRIPTION_ACTIVATED
+  SUBSCRIPTION_EXPIRED
+  SUBSCRIPTION_SUSPENDED
+  SUBSCRIPTION_REINSTATED
 }
 
 // -----------------------------------------------------------------------
@@ -78,18 +192,236 @@ model Restaurant {
   themeColor   String?
   currency     String
   openingHours Json?
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
 
-  tables     Table[]
-  users      User[]
-  categories Category[]
-  menuItems  MenuItem[]
-  cartItems  CartItem[]
-  orders     Order[]
-  reviews    Review[]
+  // Public discovery fields — shown to customers browsing the site before
+  // (or without) scanning a table QR code. All optional: a restaurant that
+  // fills none of them in is still listed, just with a thinner card, and
+  // one without coordinates simply can't be distance-sorted (it ranks
+  // after every located restaurant). See DiscoveryService.
+  description   String?
+  cuisine       String?
+  coverImageUrl String?
+  // Plain WGS84 decimal degrees, not PostGIS: "nearest restaurants" for
+  // MVP is a haversine over a city-sized list, which needs no geo index
+  // or extension. Revisit if the listing ever grows past a few hundred.
+  latitude      Float?
+  longitude     Float?
+
+  // What the restaurant is on the public listing for. Default false —
+  // "showcase only": the menu, photos and ratings are browsable, but the
+  // listing promises nothing beyond walking in. Turning it on advertises
+  // delivery to browsers, who then phone the restaurant; in-app ordering
+  // is unchanged either way, since an Order belongs to a Table and only a
+  // QR scan establishes which one (see "Customer Session Model").
+  deliveryEnabled Boolean @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tables      Table[]
+  users       User[]
+  categories  Category[]
+  menuItems   MenuItem[]
+  cartItems   CartItem[]
+  orders      Order[]
+  reviews     Review[]
+  serverCalls ServerCall[]
+
+  // Billing. Optional only because a restaurant row exists for an
+  // instant before its subscription is created in the same transaction
+  // (see UsersService.registerRestaurantOwner) — every restaurant the
+  // API can reach has one, and SubscriptionGuard denies paid features to
+  // anything that somehow doesn't.
+  subscription       Subscription?
+  payments           Payment[]
+  subscriptionEvents SubscriptionEvent[]
+  // Not Cascade — see TrialClaim. A claim outlives the restaurant that
+  // made it, which is the entire mechanism.
+  trialClaims        TrialClaim[]
 
   @@map("restaurants")
+}
+
+// One row per restaurant, created with the restaurant itself. Holds both
+// halves of the lifecycle — the free trial's window and the paid
+// period's — rather than splitting them, because TRIAL -> ACTIVE is a
+// state change of one relationship with one tenant, not two separate
+// agreements, and "when does this restaurant stop working?" must have a
+// single answer.
+//
+// Dates are plain UTC instants. Nothing here is ever computed from a
+// local calendar day: `trialEndsAt` is `trialStartedAt` plus a fixed
+// number of 24-hour days, and expiry is an instant comparison. A trial
+// that started at 23:00 in Algiers therefore ends exactly 15×24h later
+// wherever the server or the reader happens to be, and no DST shift or
+// timezone offset can lengthen or shorten it (see trial.util.ts).
+model Subscription {
+  id           String     @id @default(uuid())
+  restaurantId String     @unique
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  plan   SubscriptionPlan   @default(PRO)
+  status SubscriptionStatus @default(TRIAL)
+
+  // Null on a restaurant that was never granted a trial — i.e. one whose
+  // business identity had already used its one (see TrialClaim). Such a
+  // restaurant is created EXPIRED and must pay to start.
+  trialStartedAt DateTime?
+  trialEndsAt    DateTime?
+
+  // The paid period. Both null until the first payment is approved;
+  // renewals extend `expiresAt` rather than replacing the row, so
+  // `startedAt` keeps meaning "paying since".
+  startedAt DateTime?
+  expiresAt DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  payments Payment[]
+  events   SubscriptionEvent[]
+
+  @@index([status, expiresAt])
+  @@map("subscriptions")
+}
+
+// A manual EDahabia transfer the Owner says they made, plus the evidence
+// for it.
+//
+// `amount` is written from the server-side plan price at submission
+// time and never from the request body — the client posts a file and at
+// most a reference number, so there is nothing about the money for it to
+// lie about. `status` is likewise not client-settable: the DTO has no
+// such field, and only the admin review endpoints move it.
+model Payment {
+  id             String       @id @default(uuid())
+  restaurantId   String
+  restaurant     Restaurant   @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  subscriptionId String
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  amount   Decimal       @db.Decimal(10, 2)
+  currency String
+  method   PaymentMethod @default(EDAHABIA)
+  status   PaymentStatus @default(PENDING)
+  /// How many months this payment buys, so an approval's extension is
+  /// derived from the record rather than re-read from config later.
+  periodMonths Int        @default(1)
+
+  // The proof, stored as a *storage reference* rather than a URL: these
+  // files live outside the public /uploads mount and are only ever
+  // streamed back through an authorized endpoint (see
+  // PaymentProofsService). Storing a URL would invite exactly the
+  // "paste the link to anyone" leak the private directory exists to
+  // prevent.
+  proofFileName String
+  proofMimeType String
+  proofBytes    Int
+
+  /// What the Owner read off their EDahabia receipt. Optional — "if
+  /// available" — and never trusted as proof on its own.
+  transactionReference String?
+
+  submittedById String?
+  submittedBy   User?    @relation("PaymentSubmittedBy", fields: [submittedById], references: [id], onDelete: SetNull)
+  submittedAt   DateTime @default(now())
+
+  // Who approved or rejected it, and when. SetNull so a decision's
+  // record survives the admin account that made it.
+  reviewedById String?
+  reviewedBy   User?     @relation("PaymentReviewedBy", fields: [reviewedById], references: [id], onDelete: SetNull)
+  reviewedAt   DateTime?
+  /// Required by the service on rejection, so an Owner is never told
+  /// "no" without being told why. Always null on an approval.
+  rejectionReason String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  events SubscriptionEvent[]
+
+  // The admin queue ("oldest pending first") and the Owner's own
+  // history are the only two ways this table is ever read.
+  @@index([status, submittedAt])
+  @@index([restaurantId, submittedAt])
+  @@map("payments")
+}
+
+// Append-only audit trail for everything that moves a subscription or a
+// payment. Never updated, never deleted by application code: an audit
+// row that can be edited is not an audit row.
+model SubscriptionEvent {
+  id             String        @id @default(uuid())
+  restaurantId   String
+  restaurant     Restaurant    @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+  subscriptionId String?
+  subscription   Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  paymentId      String?
+  payment        Payment?      @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+
+  type SubscriptionEventType
+
+  // Who caused it, denormalized alongside the FK: the id resolves to the
+  // account today, and the copied email/role still names the actor after
+  // that account is deleted (SetNull below). An audit trail that forgets
+  // who acted the moment they leave is worth very little.
+  actorId    String?
+  actor      User?      @relation("SubscriptionEventActor", fields: [actorId], references: [id], onDelete: SetNull)
+  actorEmail String?
+  actorRole  StaffRole?
+
+  /// Human-readable summary, e.g. the rejection reason as given.
+  detail String?
+  /// Machine-readable extras (previous/next status, amounts, dates).
+  metadata Json?
+
+  createdAt DateTime @default(now())
+
+  @@index([restaurantId, createdAt])
+  @@index([subscriptionId, createdAt])
+  @@map("subscription_events")
+}
+
+// The record of a free trial having been consumed by a *business*, not
+// by an account.
+//
+// This is what stops the obvious abuse: sign up, use the 15 days,
+// abandon the account, then register a fresh Owner email with a new
+// restaurant name and get another 15 days. One row is written per
+// identity signal the restaurant presented when its trial was granted
+// (phone, name+address, owner email — see BusinessSignalType), and a
+// later restaurant matching *any* stored signal is refused a trial.
+//
+// Two deliberate design choices:
+//
+//   - `restaurantId` is SetNull, not Cascade. Deleting the restaurant
+//     must not delete the evidence that it had its trial, or the abuse
+//     path would simply become "delete the old restaurant first".
+//   - The normalized value is stored in the clear rather than hashed.
+//     A platform admin has to be able to answer "why was this business
+//     refused a trial?" and, when the answer is a wrong number typed by
+//     a legitimate new customer, fix it. Hashing would make the row
+//     unauditable while protecting a phone number the restaurants table
+//     already holds anyway.
+model TrialClaim {
+  id   String             @id @default(uuid())
+  type BusinessSignalType
+  /// Normalized (see business-identity.util.ts), never the raw input —
+  /// "+213 555 01 02 03" and "0555010203" have to collide, or the check
+  /// is trivially defeated by formatting.
+  value String
+
+  restaurantId String?
+  restaurant   Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: SetNull)
+
+  claimedAt DateTime @default(now())
+
+  // The guarantee itself: one claim per distinct signal, enforced by the
+  // database so two simultaneous registrations can't both pass a
+  // read-then-insert eligibility check.
+  @@unique([type, value])
+  @@index([restaurantId])
+  @@map("trial_claims")
 }
 
 model Table {
@@ -107,7 +439,8 @@ model Table {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  orders Order[]
+  orders      Order[]
+  serverCalls ServerCall[]
 
   // A restaurant can't have two tables sharing the same displayed number.
   @@unique([restaurantId, tableNumber])
@@ -132,11 +465,132 @@ model User {
   name         String
   role         StaffRole
 
+  // When the address was proved reachable by clicking the link in the
+  // verification email. A timestamp rather than a boolean so "verified
+  // ages ago" and "verified during this signup" stay distinguishable.
+  //
+  // NULL does not block sign-in: an unverified account works normally and
+  // is nagged by a banner in the dashboard instead. Deliverability is not
+  // guaranteed — an operator whose Resend key is missing or whose domain
+  // isn't verified yet would otherwise lock every new restaurant out of
+  // the product on its first day. See AuthService.register.
+  emailVerifiedAt DateTime?
+
+  // When the password was last replaced — by a reset link, or by an Owner
+  // setting one for an employee. Every JWT issued before this instant is
+  // rejected on its next request (see JwtStrategy.validate), which is what
+  // makes "reset the password" actually evict whoever was already signed
+  // in with the old one. NULL on accounts whose password has never
+  // changed since creation, which lets every existing token stand.
+  passwordChangedAt DateTime?
+
+  // When this account last revoked its own sessions — i.e. signed out.
+  //
+  // Exists because the staff session is a stateless JWT: nothing on the
+  // server knows a token was issued, so "log out" could only ever mean
+  // "the browser forgot its copy". A token lifted from a shared terminal
+  // or a stolen laptop stayed valid for the rest of its 12 hours no
+  // matter what the real user did about it.
+  //
+  // Same mechanism as passwordChangedAt above and checked in the same
+  // place: any JWT issued at or before this instant is refused on its
+  // next request, by REST and by the WebSocket gateway alike. Separate
+  // from passwordChangedAt rather than reusing it, because "I signed
+  // out" and "my password changed" are different facts and conflating
+  // them would have logout silently claim a credential rotation that
+  // never happened. NULL on accounts that have never signed out.
+  sessionsRevokedAt DateTime?
+
+  // The "one account per role" slot this user occupies. Mirrors `role`
+  // for every single-seat role, and is NULL for the multi-seat ones —
+  // today that means SERVER alone. Never set by a client; derived from
+  // `role` by roleSlotFor() on every write (see users/staff-roles.ts).
+  //
+  // This column exists purely to make the rule below expressible as a
+  // plain unique index. The rule we actually want is partial ("unique
+  // per restaurant EXCEPT for servers"), and Prisma cannot declare a
+  // partial index — a raw-SQL one would be re-dropped by every
+  // subsequent `prisma migrate dev`, since migrate diffs the shadow
+  // database against this file. Nulling the slot achieves the same
+  // guarantee through a mechanism Prisma can see, and reuses exactly the
+  // trick that already keeps SYSTEM_ADMIN unlimited (below).
+  roleSlot StaffRole?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  // Orders this user marked Served, and table calls they answered. Both
+  // SetNull rather than Cascade: an order's service history and a table's
+  // call log have to outlive the employee who happened to handle them.
+  servedOrders Order[]      @relation("OrderServedBy")
+  answeredCalls ServerCall[] @relation("ServerCallAcknowledgedBy")
+
+  // Cascade, unlike the two above: a pending verification or reset link
+  // is worthless the moment the account it points at is gone.
+  authTokens AuthToken[]
+
+  // Billing paper trail. All SetNull for the same reason as servedOrders:
+  // who submitted a payment, who approved it, and who suspended a
+  // subscription are facts about money that must outlive the employee.
+  submittedPayments  Payment[]           @relation("PaymentSubmittedBy")
+  reviewedPayments   Payment[]           @relation("PaymentReviewedBy")
+  subscriptionEvents SubscriptionEvent[] @relation("SubscriptionEventActor")
+
+  // One account per single-seat role per restaurant: a restaurant has a
+  // single Owner, a single Manager and a single Kitchen Staff login, each
+  // shared by whoever is on shift. Enforced here and not only in the
+  // service so two concurrent creates can't both pass an "is the slot
+  // free?" check.
+  //
+  // Two kinds of row sit outside the cap, both by holding a NULL in one
+  // of these columns (Postgres treats NULLs as distinct in a unique
+  // index, so any number of them coexist):
+  //   - SYSTEM_ADMIN, whose restaurantId is NULL because it manages every
+  //     restaurant rather than one.
+  //   - SERVER, whose roleSlot is NULL because a restaurant employs a
+  //     whole floor of them and each waits their own tables — a shared
+  //     login would make "who served this order" unanswerable, which is
+  //     the whole point of Order.servedById.
+  @@unique([restaurantId, roleSlot])
   @@index([restaurantId])
   @@map("users")
+}
+
+// A single-use, expiring link mailed to a staff account — the "confirm
+// your email" one at signup, and the "set a new password" one for a
+// forgotten password (see AuthTokenType).
+//
+// The raw token never touches this table. It is generated as 32 random
+// bytes, sent in the email, and stored here only as its SHA-256 digest:
+// a leaked database backup then yields nothing anyone can present back to
+// the API, exactly as with User.passwordHash. SHA-256 and not bcrypt
+// because the input is already full-entropy random — there is no
+// dictionary to slow an attacker down against, and every authenticated
+// request would pay the stretching cost.
+//
+// Rows are kept after use rather than deleted, so `usedAt` can tell "this
+// link was already used" apart from "this link never existed" — the
+// difference between a helpful message and a baffling one when a user
+// clicks the same email twice.
+model AuthToken {
+  id     String @id @default(uuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  type      AuthTokenType
+  tokenHash String        @unique
+  expiresAt DateTime
+  // Stamped by the single conditional UPDATE that consumes the token, so
+  // two clicks on the same link race and exactly one wins — the same
+  // compare-and-set discipline as Order.servedById.
+  usedAt    DateTime?
+
+  createdAt DateTime @default(now())
+
+  // Supports "invalidate this user's outstanding links of this type",
+  // which every issue and every consume does.
+  @@index([userId, type])
+  @@map("auth_tokens")
 }
 
 model Category {
@@ -164,12 +618,30 @@ model MenuItem {
   id           String     @id @default(uuid())
   restaurantId String
   restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  categoryId   String
-  // Restrict, not Cascade: deleting a category that still has menu items
-  // would either hard-delete them (breaking the soft-delete guarantee
-  // below) or silently orphan them. The service layer gives a friendly
-  // 409 before ever reaching this DB-level backstop.
-  category     Category   @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  // Null only for a soft-deleted item whose category was removed after
+  // the item left the menu. Every *live* item has a category — the
+  // create/update DTOs require one and MenuItemsService verifies it
+  // belongs to the restaurant, so nothing can be published without one.
+  categoryId   String?
+  // SetNull, not Cascade or Restrict.
+  //
+  // Cascade would hard-delete the items, breaking the soft-delete
+  // guarantee below. Restrict looks like the safe choice and was the
+  // original one, but it is *stricter than the rule it was meant to back
+  // up*: the approved design (documentation/database/phase-2) rejects
+  // deleting a category that still has **active** items, and says
+  // nothing about soft-deleted ones. Restrict blocks on those too, so a
+  // category whose items had all been removed from the menu could never
+  // be deleted — CategoriesService.remove() would pass its own check and
+  // then die on a raw foreign-key violation (P2003 -> 500).
+  //
+  // SetNull lets the retired item outlive its category, which is exactly
+  // what keeping it around is for: OrderItem.menuItemId must stay
+  // resolvable for historical orders and best-seller analytics. The
+  // "not while it still has active items" rule is enforced where it was
+  // always really enforced — in CategoriesService.remove(), which 409s
+  // before reaching the database at all.
+  category     Category?  @relation(fields: [categoryId], references: [id], onDelete: SetNull)
 
   name        String
   description String?
@@ -231,22 +703,54 @@ model Order {
   id           String     @id @default(uuid())
   restaurantId String
   restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
-  tableId      String
+  // Null on DELIVERY orders — there is no table to seat, and no scan that
+  // would have identified one. Every read that touches this (notably
+  // OrdersService.syncTableOccupancy) must skip rather than assume.
+  //
   // Restrict: a table with order history must never be deletable — see
   // TablesService.remove()'s order-history guard (409 before this ever
   // becomes a raw FK-violation error).
-  table        Table      @relation(fields: [tableId], references: [id], onDelete: Restrict)
+  tableId      String?
+  table        Table?     @relation(fields: [tableId], references: [id], onDelete: Restrict)
 
   // Not a FK to a CustomerSession table — there isn't one (see CartItem's
   // comment). This is the same session identifier from the QR-scan
   // cookie; "a session cannot fetch an order it didn't create" is
   // enforced by filtering on this column in every customer-facing query.
-  customerSessionId String
+  //
+  // Also null on DELIVERY orders: a browser who never scanned anything
+  // has no session. That's what keeps the session-scoped customer
+  // queries (and review creation, which is session-scoped too) from ever
+  // matching a delivery order — a null column matches no session id.
+  customerSessionId String?
+
+  type OrderType @default(DINE_IN)
+
+  // DELIVERY only: who to call and where to take it. Null for DINE_IN,
+  // where the table is the address and nobody is asked for a name.
+  customerName    String?
+  customerPhone   String?
+  deliveryAddress String?
 
   status OrderStatus @default(PENDING)
   // Recomputed server-side from OrderItem prices at creation — see
   // Price Snapshotting below. Never accepted from the client.
   total  Decimal     @db.Decimal(10, 2)
+
+  // Who carried this order to the table, and when. Written exactly once,
+  // by the single conditional UPDATE that wins the Ready -> Served
+  // transition (see OrdersService.updateStatus): the transition is a
+  // compare-and-set on `status`, so when two servers pick up the same
+  // ticket only one of them can ever land here — the other is told who
+  // beat them to it instead of silently overwriting the record. That is
+  // what stops one order from being served twice.
+  //
+  // Null on any order that hasn't reached Served, and on orders served
+  // before this column existed. SetNull on the relation so removing an
+  // employee doesn't erase the fact that the order went out.
+  servedById String?
+  servedBy   User?     @relation("OrderServedBy", fields: [servedById], references: [id], onDelete: SetNull)
+  servedAt   DateTime?
 
   items  OrderItem[]
   review Review?
@@ -318,4 +822,59 @@ model Review {
 
   @@index([restaurantId])
   @@map("reviews")
+}
+
+// "Call the server": a diner at a table asking for a person, for the
+// reasons an app can't handle — nothing on the menu appeals, the food
+// came out wrong, they want to pay in cash. Raised from the customer app
+// against the QR-scan session, answered from the staff Service board.
+//
+// Not tied to an Order on purpose. The commonest reasons to want a server
+// are precisely the ones where there is no order yet, or where the
+// existing order isn't what the conversation is about.
+model ServerCall {
+  id           String     @id @default(uuid())
+  restaurantId String
+  restaurant   Restaurant @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
+
+  // Cascade, unlike Order.tableId: a call is live-service ephemera, not
+  // financial history, so it has no claim to keep a table row alive.
+  tableId String
+  table   Table  @relation(fields: [tableId], references: [id], onDelete: Cascade)
+
+  // The QR-scan session that pressed the button — same identifier, and
+  // the same "a session only sees what it created" scoping, as CartItem
+  // and Order. Not a FK; there is no CustomerSession table.
+  customerSessionId String
+
+  status ServerCallStatus @default(OPEN)
+
+  // Holds tableId while the call is OPEN and is nulled the instant it's
+  // acknowledged. With the unique index below, that makes "at most one
+  // open call per table" a database guarantee rather than a hopeful
+  // read-then-insert: a diner leaning on the button, or two phones at the
+  // same table pressing at once, collapse into the one call that already
+  // exists instead of burying the floor in duplicates.
+  //
+  // Same NULL-is-distinct mechanic as User.roleSlot — acknowledged calls
+  // all hold NULL here and so never collide with each other.
+  openTableId String? @unique
+
+  // Set by the conditional UPDATE that wins the OPEN -> ACKNOWLEDGED
+  // claim, so exactly one server can ever own a given call and the rest
+  // are told who took it — the same compare-and-set discipline as
+  // Order.servedById.
+  acknowledgedById String?
+  acknowledgedBy   User?     @relation("ServerCallAcknowledgedBy", fields: [acknowledgedById], references: [id], onDelete: SetNull)
+  acknowledgedAt   DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // The Service board's only query: this restaurant's open calls, oldest
+  // first (whoever has been waiting longest gets a server first).
+  @@index([restaurantId, status, createdAt])
+  @@index([tableId])
+  @@index([customerSessionId])
+  @@map("server_calls")
 }

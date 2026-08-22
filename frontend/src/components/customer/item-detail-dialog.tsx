@@ -15,7 +15,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { cartApi } from "@/lib/api/cart";
 import { ApiError } from "@/lib/api/client";
 import type { PublicMenuItem } from "@/lib/api/types";
-import { formatMoney } from "@/lib/format";
+import { useT } from "@/lib/i18n/i18n-provider";
+import { useFormatters } from "@/lib/i18n/use-formatters";
 
 /**
  * Inner form, deliberately split out so the parent can remount it with
@@ -34,6 +35,8 @@ function ItemDetailForm({
   onAdded: () => void;
   onClose: () => void;
 }) {
+  const t = useT();
+  const format = useFormatters();
   const [quantity, setQuantity] = useState(1);
   const [notes, setNotes] = useState("");
   const [isAdding, setIsAdding] = useState(false);
@@ -44,12 +47,12 @@ function ItemDetailForm({
     setIsAdding(true);
     try {
       await cartApi.addItem(item.id, quantity, notes || undefined);
-      toast.success(`Added ${quantity} × ${item.name} to cart`);
+      toast.success(t.customer.itemDetail.added(quantity, item.name));
       onAdded();
       onClose();
     } catch (err) {
       toast.error(
-        err instanceof ApiError ? err.message : "Couldn't add that item.",
+        err instanceof ApiError ? err.message : t.customer.menu.addFailed,
       );
     } finally {
       setIsAdding(false);
@@ -72,7 +75,7 @@ function ItemDetailForm({
       </DialogHeader>
 
       <p className="font-heading text-base font-semibold text-primary">
-        {formatMoney(item.price, currency)}
+        {format.money(item.price, currency)}
       </p>
 
       {item.description ? (
@@ -80,12 +83,14 @@ function ItemDetailForm({
       ) : null}
 
       <div className="flex items-center gap-3">
-        <span className="text-sm font-medium">Quantity</span>
+        <span className="text-sm font-medium">
+          {t.customer.itemDetail.quantity}
+        </span>
         <div className="flex items-center gap-2">
           <Button
             variant="outline"
             size="icon-sm"
-            aria-label="Decrease quantity"
+            aria-label={t.customer.itemDetail.decrease}
             disabled={quantity <= 1}
             onClick={() => setQuantity((q) => Math.max(1, q - 1))}
           >
@@ -97,7 +102,7 @@ function ItemDetailForm({
           <Button
             variant="outline"
             size="icon-sm"
-            aria-label="Increase quantity"
+            aria-label={t.customer.itemDetail.increase}
             disabled={quantity >= 99}
             onClick={() => setQuantity((q) => Math.min(99, q + 1))}
           >
@@ -109,7 +114,7 @@ function ItemDetailForm({
       <Textarea
         value={notes}
         onChange={(e) => setNotes(e.target.value)}
-        placeholder="Add a note (e.g. no onions)"
+        placeholder={t.customer.itemDetail.notePlaceholder}
         rows={2}
       />
 
@@ -123,7 +128,7 @@ function ItemDetailForm({
           {isAdding ? (
             <Loader2 className="animate-spin" />
           ) : (
-            `Add to cart · ${formatMoney(lineTotal, currency)}`
+            t.customer.itemDetail.addToCart(format.money(lineTotal, currency))
           )}
         </Button>
       </DialogFooter>

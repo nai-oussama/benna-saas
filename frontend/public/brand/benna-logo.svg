@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="225 130 555 492" width="555" height="492" role="img" aria-label="بنّة — Benna">
+  <title>بنّة — Benna</title>
+
+  <!--
+    Brand palette (mirrored by the brand tokens in globals.css):
+      teal      #12707A  Arabic wordmark
+      teal-deep #0E5A61  Latin wordmark
+      gold      #C9973F  cutlery
+      olive     #5F8A4F  sprig
+      cream     #F7EFE1  background wash
+
+    The two wordmarks are live text set in system faces, so this file is the
+    design source rather than the shipping asset — the rasterised PNGs beside
+    it are what the site loads, since neither font is guaranteed elsewhere.
+  -->
+
+  <g id="cutlery" fill="#C9973F" transform="translate(-30 0)">
+    <!-- fork -->
+    <g>
+      <rect x="565" y="176" width="12" height="92" rx="6" />
+      <rect x="587" y="168" width="12" height="100" rx="6" />
+      <rect x="609" y="168" width="12" height="100" rx="6" />
+      <rect x="631" y="176" width="12" height="92" rx="6" />
+      <path d="M565 256h78v14c0 24-12.5 37-27 42.5V430a12 12 0 0 1-24 0V312.5c-14.5-5.5-27-18.5-27-42.5z" />
+    </g>
+    <!-- knife -->
+    <g>
+      <path d="M686 304v-52c0-38 6-68 14-86a6 6 0 0 1 10 0c8 18 14 48 14 86v52z" />
+      <rect x="692" y="296" width="26" height="140" rx="13" />
+    </g>
+  </g>
+
+  <g id="wordmark-ar">
+    <text x="380" y="420" text-anchor="middle" font-family="Baghdad, 'Geeza Pro', 'Al Bayan', 'Noto Naskh Arabic', serif" font-size="320" fill="#12707A">بنّة</text>
+  </g>
+
+  <g id="sprig" transform="translate(672 434) rotate(-10)">
+    <path d="M0 0C26 5 47 20 62 42" stroke="#5F8A4F" stroke-width="6" stroke-linecap="round" fill="none" />
+    <g fill="#5F8A4F">
+      <ellipse cx="17" cy="-8" rx="17" ry="9" transform="rotate(-24 17 -8)" />
+      <ellipse cx="41" cy="4" rx="17" ry="9" transform="rotate(-14 41 4)" />
+      <ellipse cx="60" cy="23" rx="16" ry="9" transform="rotate(8 60 23)" />
+      <ellipse cx="21" cy="20" rx="15" ry="8" transform="rotate(30 21 20)" />
+      <ellipse cx="45" cy="35" rx="15" ry="8" transform="rotate(38 45 35)" />
+      <circle cx="2" cy="27" r="9" />
+    </g>
+  </g>
+
+  <g id="wordmark-latin">
+    <text x="492" y="578" text-anchor="middle" font-family="Didot, 'Bodoni 72', Georgia, 'Times New Roman', serif" font-size="130" letter-spacing="3" fill="#0E5A61">Benna.</text>
+  </g>
+</svg>

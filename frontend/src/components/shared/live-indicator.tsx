@@ -1,4 +1,7 @@
+"use client";
+
 import { Wifi, WifiOff } from "lucide-react";
+import { useOptionalT } from "@/lib/i18n/i18n-provider";
 
 /**
  * Socket connection state for the realtime views (kitchen queue, customer
@@ -7,6 +10,8 @@ import { Wifi, WifiOff } from "lucide-react";
  * state is never conveyed by colour alone.
  */
 export function LiveIndicator({ isConnected }: { isConnected: boolean }) {
+  const t = useOptionalT();
+
   return (
     <span
       role="status"
@@ -16,12 +21,12 @@ export function LiveIndicator({ isConnected }: { isConnected: boolean }) {
       {isConnected ? (
         <>
           <Wifi className="size-3.5 text-emerald-600 dark:text-emerald-400" />
-          Live
+          {t.shared.live}
         </>
       ) : (
         <>
           <WifiOff className="size-3.5" />
-          Connecting…
+          {t.shared.connecting}
         </>
       )}
     </span>

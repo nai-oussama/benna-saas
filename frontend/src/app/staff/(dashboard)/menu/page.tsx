@@ -1,7 +1,8 @@
 "use client";
 
 import { useCallback, useState } from "react";
-import { Loader2, Pencil, Plus, Trash2, UtensilsCrossed } from "lucide-react";
+import Link from "next/link";
+import { Loader2, Pencil, Plus, Tags, Trash2, UtensilsCrossed } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -33,6 +34,7 @@ import {
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
 import { ConfirmActionDialog } from "@/components/staff/confirm-action-dialog";
+import { ImageUploadField } from "@/components/staff/image-upload-field";
 import { PageHeader } from "@/components/staff/page-header";
 import { EmptyState } from "@/components/shared/empty-state";
 import { TableSkeleton } from "@/components/shared/loading-skeletons";
@@ -44,7 +46,7 @@ import type { MenuItem } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useStaffRestaurantId } from "@/lib/auth/use-staff-restaurant";
 import { useAsync } from "@/lib/hooks/use-async";
-import { formatMoney } from "@/lib/format";
+import { DEFAULT_CURRENCY, formatMoney } from "@/lib/format";
 
 interface ItemFormState {
   name: string;
@@ -98,7 +100,7 @@ export default function MenuItemsPage() {
     [restaurantId, token],
   );
   const { data: restaurant } = useAsync(fetchRestaurant);
-  const currency = restaurant?.currency ?? "USD";
+  const currency = restaurant?.currency ?? DEFAULT_CURRENCY;
 
   const categoryName = new Map((categories ?? []).map((c) => [c.id, c.name]));
 
@@ -255,7 +257,7 @@ export default function MenuItemsPage() {
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="flex flex-col gap-1.5">
-                    <Label htmlFor="item-price">Price</Label>
+                    <Label htmlFor="item-price">Price ({currency})</Label>
                     <Input
                       id="item-price"
                       type="number"
@@ -295,20 +297,14 @@ export default function MenuItemsPage() {
                     </Select>
                   </div>
                 </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label htmlFor="item-image">Image URL</Label>
-                  <Input
-                    id="item-image"
-                    type="url"
-                    value={form.imageUrl}
-                    onChange={(e) =>
-                      setForm((prev) => ({
-                        ...prev,
-                        imageUrl: e.target.value,
-                      }))
-                    }
-                  />
-                </div>
+                <ImageUploadField
+                  label="Photo"
+                  value={form.imageUrl}
+                  onChange={(url) =>
+                    setForm((prev) => ({ ...prev, imageUrl: url }))
+                  }
+                  helpText="Shown on the customer menu and your public listing."
+                />
                 <div className="flex items-center justify-between rounded-lg border px-3 py-2">
                   <Label htmlFor="item-available" className="cursor-pointer">
                     Available for order
@@ -343,8 +339,14 @@ export default function MenuItemsPage() {
 
       {!hasCategories && !isLoading ? (
         <Alert className="mb-4">
-          <AlertDescription>
-            Create a category first — menu items must belong to one.
+          <AlertDescription className="flex flex-wrap items-center gap-x-1.5">
+            <span>Create a category first — menu items must belong to one.</span>
+            <Link
+              href="/staff/categories"
+              className="font-medium underline underline-offset-3"
+            >
+              Go to Categories
+            </Link>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -420,7 +422,12 @@ export default function MenuItemsPage() {
                 <Plus />
                 Add item
               </Button>
-            ) : null
+            ) : (
+              <Button render={<Link href="/staff/categories" />}>
+                <Tags />
+                Create a category
+              </Button>
+            )
           }
         />
       )}

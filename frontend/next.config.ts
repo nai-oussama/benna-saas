@@ -10,6 +10,40 @@ const allowedDevOrigins = appBaseUrl
   ? [new URL(appBaseUrl).hostname]
   : undefined;
 
+/**
+ * The API sets these via helmet; the frontend sent none of them, and the
+ * frontend is where it actually matters — this is the origin that renders
+ * the staff dashboard and holds the staff token, and the one an attacker
+ * would want to frame or have a browser sniff.
+ *
+ * Deliberately no full Content-Security-Policy. A meaningful one for
+ * Next.js needs per-request nonces threaded through the document, and a
+ * static `script-src` here would either break hydration or be so loose
+ * ('unsafe-inline') that it protected nothing while looking like it did.
+ * `frame-ancestors` is the one CSP directive that needs no nonces, so it
+ * is the one included; a real script CSP is a separate piece of work.
+ */
+const securityHeaders = [
+  // Clickjacking. SAMEORIGIN rather than DENY to match the API's helmet
+  // default and to leave a restaurant embedding its own menu page
+  // working; tighten to DENY if nothing is ever framed.
+  { key: "X-Frame-Options", value: "SAMEORIGIN" },
+  { key: "Content-Security-Policy", value: "frame-ancestors 'self'" },
+  // Stops a browser second-guessing a declared Content-Type — the
+  // defence that keeps a user-uploaded image from being executed as
+  // script if it is ever served from this origin.
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  // Full URLs of staff pages can carry ids; don't hand them to third
+  // parties on outbound navigation.
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  // Nothing here uses these, and a compromised script should not be the
+  // first thing to discover that.
+  {
+    key: "Permissions-Policy",
+    value: "camera=(), microphone=(), payment=(), interest-cohort=()",
+  },
+];
+
 const nextConfig: NextConfig = {
   // Pins the workspace root to this app so Turbopack doesn't walk up past
   // the repo and pick up an unrelated lockfile from a parent directory.
@@ -17,6 +51,11 @@ const nextConfig: NextConfig = {
     root: path.join(__dirname),
   },
   allowedDevOrigins,
+  // Next.js advertises itself by default. Free information for anyone
+  // matching a framework to a CVE, and of no use to a real client.
+  poweredByHeader: false,
+  headers: () =>
+    Promise.resolve([{ source: "/:path*", headers: securityHeaders }]),
 };
 
 export default nextConfig;

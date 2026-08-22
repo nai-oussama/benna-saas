@@ -5,6 +5,7 @@ import {
   CustomerSessionService,
 } from '../customer-session/customer-session.service';
 import { PrismaService } from '../database';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 
 export interface QrScanResult {
   token: string;
@@ -26,6 +27,7 @@ export class QrService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly customerSession: CustomerSessionService,
+    private readonly subscriptions: SubscriptionsService,
   ) {}
 
   async scan(qrToken: string): Promise<QrScanResult> {
@@ -44,10 +46,21 @@ export class QrService {
       );
     }
 
+    // The front door of the paid product: a scan is what turns a printed
+    // QR code into a working menu. A restaurant whose subscription has
+    // lapsed stops serving here rather than three screens later at
+    // checkout, which is both kinder to the diner and the honest place
+    // to put the boundary. Nothing about the restaurant is deleted — the
+    // same code works the moment a payment is approved.
+    await this.subscriptions.assertServable(table.restaurantId);
+
     const payload: CustomerSessionPayload = {
       sessionId: randomUUID(),
       restaurantId: table.restaurantId,
       tableId: table.id,
+      // Pins the session to the code that opened it, so rotating the
+      // code ends the session (see CustomerSessionPayload.qrToken).
+      qrToken: table.qrToken,
     };
 
     return {

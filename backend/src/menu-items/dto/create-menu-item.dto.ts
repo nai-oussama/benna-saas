@@ -3,11 +3,11 @@ import {
   IsNumber,
   IsOptional,
   IsString,
-  IsUrl,
   IsUUID,
   Min,
   MinLength,
 } from 'class-validator';
+import { IsImageUrl } from '../../common/validation/is-image-url.decorator';
 
 export class CreateMenuItemDto {
   @IsString()
@@ -23,7 +23,7 @@ export class CreateMenuItemDto {
   price: number;
 
   @IsOptional()
-  @IsUrl()
+  @IsImageUrl()
   imageUrl?: string;
 
   // Defaults to true (in stock) — omit unless creating an item that

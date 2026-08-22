@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Restaurant } from '@prisma/client';
 import { PrismaService } from '../database';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { RestaurantsService } from './restaurants.service';
 
 function buildRestaurant(overrides: Partial<Restaurant> = {}): Restaurant {
@@ -13,6 +14,12 @@ function buildRestaurant(overrides: Partial<Restaurant> = {}): Restaurant {
     themeColor: null,
     currency: 'USD',
     openingHours: null,
+    description: null,
+    cuisine: null,
+    coverImageUrl: null,
+    latitude: null,
+    longitude: null,
+    deliveryEnabled: false,
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
     ...overrides,
@@ -20,15 +27,38 @@ function buildRestaurant(overrides: Partial<Restaurant> = {}): Restaurant {
 }
 
 function buildPrismaMock() {
-  return {
-    restaurant: {
-      create: jest.fn(),
-      findMany: jest.fn(),
-      findUnique: jest.fn(),
-      update: jest.fn(),
-      delete: jest.fn(),
-    },
+  const restaurant = {
+    create: jest.fn(),
+    findMany: jest.fn(),
+    findUnique: jest.fn(),
+    update: jest.fn(),
+    delete: jest.fn(),
   };
+
+  // create() now writes the restaurant and provisions its subscription
+  // together (see RestaurantsService.create), so the client needs a
+  // transaction. It is a pass-through here — the assertions below still
+  // see the same `restaurant.create` call they always did, and that the
+  // transaction is genuinely atomic is a property of Prisma rather than
+  // something a mock can prove.
+  const $transaction = jest.fn(
+    (callback: (tx: { restaurant: typeof restaurant }) => unknown) =>
+      callback({ restaurant }),
+  );
+
+  return { restaurant, $transaction };
+}
+
+/**
+ * Creating a restaurant provisions its subscription in the same
+ * transaction, so the service takes a billing collaborator. Stubbed here
+ * — what provisioning decides (trial or no trial) is tested against real
+ * trial history in src/subscriptions and in the e2e suite.
+ */
+function stubSubscriptions() {
+  return {
+    provision: jest.fn().mockResolvedValue(undefined),
+  } as unknown as SubscriptionsService;
 }
 
 describe('RestaurantsService', () => {
@@ -36,7 +66,10 @@ describe('RestaurantsService', () => {
     const prisma = buildPrismaMock();
     const restaurant = buildRestaurant();
     prisma.restaurant.create.mockResolvedValue(restaurant);
-    const service = new RestaurantsService(prisma as unknown as PrismaService);
+    const service = new RestaurantsService(
+      prisma as unknown as PrismaService,
+      stubSubscriptions(),
+    );
 
     const result = await service.create({
       name: 'Test Restaurant',
@@ -56,7 +89,10 @@ describe('RestaurantsService', () => {
   it('lists all restaurants ordered by creation time', async () => {
     const prisma = buildPrismaMock();
     prisma.restaurant.findMany.mockResolvedValue([]);
-    const service = new RestaurantsService(prisma as unknown as PrismaService);
+    const service = new RestaurantsService(
+      prisma as unknown as PrismaService,
+      stubSubscriptions(),
+    );
 
     await service.findAll();
 
@@ -72,6 +108,7 @@ describe('RestaurantsService', () => {
       prisma.restaurant.findUnique.mockResolvedValue(restaurant);
       const service = new RestaurantsService(
         prisma as unknown as PrismaService,
+        stubSubscriptions(),
       );
 
       await expect(service.findOneOrThrow('restaurant-1')).resolves.toEqual(
@@ -84,6 +121,7 @@ describe('RestaurantsService', () => {
       prisma.restaurant.findUnique.mockResolvedValue(null);
       const service = new RestaurantsService(
         prisma as unknown as PrismaService,
+        stubSubscriptions(),
       );
 
       await expect(service.findOneOrThrow('missing-id')).rejects.toThrow(
@@ -98,6 +136,7 @@ describe('RestaurantsService', () => {
       prisma.restaurant.findUnique.mockResolvedValue(null);
       const service = new RestaurantsService(
         prisma as unknown as PrismaService,
+        stubSubscriptions(),
       );
 
       await expect(
@@ -116,6 +155,7 @@ describe('RestaurantsService', () => {
       });
       const service = new RestaurantsService(
         prisma as unknown as PrismaService,
+        stubSubscriptions(),
       );
 
       const result = await service.update('restaurant-1', { name: 'New Name' });
@@ -130,6 +170,7 @@ describe('RestaurantsService', () => {
       prisma.restaurant.findUnique.mockResolvedValue(null);
       const service = new RestaurantsService(
         prisma as unknown as PrismaService,
+        stubSubscriptions(),
       );
 
       await expect(service.remove('missing-id')).rejects.toThrow(
@@ -144,6 +185,7 @@ describe('RestaurantsService', () => {
       prisma.restaurant.findUnique.mockResolvedValue(restaurant);
       const service = new RestaurantsService(
         prisma as unknown as PrismaService,
+        stubSubscriptions(),
       );
 
       await service.remove('restaurant-1');

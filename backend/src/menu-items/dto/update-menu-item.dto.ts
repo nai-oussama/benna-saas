@@ -3,11 +3,11 @@ import {
   IsNumber,
   IsOptional,
   IsString,
-  IsUrl,
   IsUUID,
   Min,
   MinLength,
 } from 'class-validator';
+import { IsImageUrl } from '../../common/validation/is-image-url.decorator';
 
 // deletedAt is deliberately absent — soft delete only happens via the
 // dedicated DELETE endpoint, never as a side effect of a general PATCH.
@@ -27,7 +27,7 @@ export class UpdateMenuItemDto {
   price?: number;
 
   @IsOptional()
-  @IsUrl()
+  @IsImageUrl()
   imageUrl?: string;
 
   // The "availability toggle" — a staff UI just PATCHes { available: false }.

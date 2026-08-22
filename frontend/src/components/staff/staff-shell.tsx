@@ -1,13 +1,15 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { LogOut, UtensilsCrossed } from "lucide-react";
+import { LogOut } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth/auth-context";
 import { formatRole } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { STAFF_NAV_ITEMS } from "./nav-items";
+import { SessionBanners } from "./session-banners";
 
 export function StaffShell({ children }: { children: React.ReactNode }) {
   const { user, logout } = useAuth();
@@ -27,13 +29,16 @@ export function StaffShell({ children }: { children: React.ReactNode }) {
     <div className="flex min-h-svh flex-1 flex-col md:flex-row">
       <aside className="flex shrink-0 flex-col bg-sidebar text-sidebar-foreground md:w-60">
         <div className="flex items-center gap-2.5 px-4 py-4">
-          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-sidebar-primary text-sidebar-primary-foreground">
-            <UtensilsCrossed className="size-4" />
-          </div>
+          <Image
+            src="/brand/benna-mark.svg"
+            alt=""
+            aria-hidden
+            width={32}
+            height={32}
+            className="size-8 shrink-0 rounded-lg"
+          />
           <div className="min-w-0">
-            <p className="font-heading text-sm font-semibold">
-              Restaurant Staff
-            </p>
+            <p className="font-heading text-sm font-semibold">Benna Staff</p>
             {user ? (
               <p className="mt-0.5 truncate text-xs text-sidebar-foreground/60">
                 {user.name} · {formatRole(user.role)}
@@ -76,11 +81,16 @@ export function StaffShell({ children }: { children: React.ReactNode }) {
       <main className="flex flex-1 flex-col overflow-x-hidden bg-muted/30">
         <div className="flex items-center justify-between border-b bg-sidebar px-4 py-2.5 text-sidebar-foreground md:hidden">
           <div className="flex items-center gap-2">
-            <div className="flex size-6 shrink-0 items-center justify-center rounded-md bg-sidebar-primary text-sidebar-primary-foreground">
-              <UtensilsCrossed className="size-3.5" />
-            </div>
+            <Image
+              src="/brand/benna-mark.svg"
+              alt=""
+              aria-hidden
+              width={24}
+              height={24}
+              className="size-6 shrink-0 rounded-md"
+            />
             <span className="font-heading text-sm font-semibold">
-              Restaurant Staff
+              Benna Staff
             </span>
           </div>
           <Button
@@ -93,6 +103,7 @@ export function StaffShell({ children }: { children: React.ReactNode }) {
             Sign out
           </Button>
         </div>
+        <SessionBanners />
         <div className="flex-1 p-4 md:p-6">{children}</div>
       </main>
     </div>

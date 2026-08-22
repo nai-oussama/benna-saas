@@ -21,6 +21,42 @@ services:
     networks:
       - restaurant-saas-network
 
+  # Applies pending migrations, then exits. The API waits for it to
+  # finish successfully before it starts (see api.depends_on), so the
+  # schema is never behind the code that assumes it.
+  #
+  # `migrate deploy`, never `migrate dev`: deploy only applies migration
+  # files that already exist and refuses to invent or reset anything. Its
+  # dev counterpart can drop and recreate the database to resolve drift,
+  # which is a reasonable thing to offer a developer and a catastrophic
+  # thing to run against production data.
+  #
+  # Built from the `build` stage rather than `runtime` on purpose. The
+  # runtime image installs with --omit=dev and the Prisma CLI is a
+  # devDependency, so it simply is not there — and prisma.config.ts,
+  # which is where Prisma 7 reads the datasource from, is TypeScript that
+  # needs ts-node. The build stage already has all three. Nothing is
+  # added to the image that serves traffic.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: build
+    container_name: restaurant-saas-migrate
+    command: ['npx', 'prisma', 'migrate', 'deploy']
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-restaurant_saas}?schema=public
+    # A one-shot task: if it fails, it must stay failed and hold the API
+    # back rather than restart into a half-migrated loop.
+    restart: 'no'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - restaurant-saas-network
+
   api:
     build:
       context: .
@@ -39,6 +75,12 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # Not merely "started": the API must not accept a request until
+      # migrations have actually succeeded. A failed migration leaves the
+      # API down, which is the correct outcome — serving traffic against
+      # a schema the code does not expect is worse than being offline.
+      migrate:
+        condition: service_completed_successfully
     networks:
       - restaurant-saas-network
 

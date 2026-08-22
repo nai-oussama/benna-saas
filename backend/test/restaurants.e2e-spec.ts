@@ -1,6 +1,5 @@
 import { INestApplication } from '@nestjs/common';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient, StaffRole } from '@prisma/client';
+import { StaffRole } from '@prisma/client';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import {
@@ -8,6 +7,7 @@ import {
   seedTenant,
   teardownTenant,
 } from './utils/tenant-fixtures';
+import { createTestPrismaClient } from './utils/prisma-client';
 import { createTestApp } from './utils/test-app';
 
 /**
@@ -22,9 +22,7 @@ import { createTestApp } from './utils/test-app';
  */
 describe('Restaurants (e2e)', () => {
   let app: INestApplication<App>;
-  const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
-  });
+  const prisma = createTestPrismaClient();
   let tenantA: TenantFixture;
   let tenantB: TenantFixture;
   let ownerTokenA: string;

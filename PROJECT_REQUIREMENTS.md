@@ -60,6 +60,7 @@ Permissions:
 - Place order
 - View order status
 - Rate restaurant
+- Call the server
 
 No authentication required. Identified via a signed session (see **Customer Session Model** below).
 
@@ -73,6 +74,28 @@ Permissions:
 - Accept order
 - Start preparing
 - Mark order as Ready
+
+---
+
+## Server
+
+The waiting staff who work the floor, as opposed to the pass.
+
+Permissions:
+
+- View orders
+- Answer table calls
+- Mark order as Served
+- Mark order as Paid
+
+Cannot cancel an order (refusing an order is a management call), and cannot
+drive any of the kitchen's transitions.
+
+Unlike every other role, a restaurant may hold **many** Server accounts —
+one per waiter, each signing in as themselves. Every other role is a single
+shared login passed between whoever is on shift. This is not cosmetic: it is
+what makes "who served this order" answerable, which is in turn what lets the
+system refuse to serve the same order twice (see **Serving an order once**).
 
 ---
 
@@ -115,7 +138,61 @@ Monitor platform.
 
 ## Role Enforcement (MVP)
 
-A simple enum-based role field on the staff `User` record (`KITCHEN_STAFF`, `MANAGER`, `OWNER`, `SYSTEM_ADMIN`), checked via NestJS route guards. No dynamic permission engine — permissions per role are hardcoded in guards, matching the lists above. This is sufficient for MVP; a configurable RBAC/ABAC system is deferred post-MVP.
+A simple enum-based role field on the staff `User` record (`KITCHEN_STAFF`, `SERVER`, `MANAGER`, `OWNER`, `SYSTEM_ADMIN`), checked via NestJS route guards. No dynamic permission engine — permissions per role are hardcoded in guards, matching the lists above. This is sufficient for MVP; a configurable RBAC/ABAC system is deferred post-MVP.
+
+### Accounts per role
+
+One account per role per restaurant, **except `SERVER`**, which is uncapped.
+
+Expressed in the database as a unique index on `(restaurantId, roleSlot)`,
+where `roleSlot` mirrors `role` for the single-seat roles and is `NULL` for
+servers — Postgres treats `NULL`s in a unique index as distinct, so any
+number of them coexist. (The rule we want is a *partial* unique index;
+Prisma cannot declare one, and a raw-SQL index would be dropped again by the
+next `prisma migrate dev`. See `User.roleSlot` in `schema.prisma`.)
+
+`SYSTEM_ADMIN` sits outside the cap by the same mechanism, via its `NULL`
+`restaurantId`.
+
+---
+
+## Calling the server
+
+A diner presses one button; the floor sees the table light up; one server
+claims it and walks over. No reason codes and no message thread — the only
+useful outcome is a person arriving at the table.
+
+- Raised against the QR-scan session, so the table can never be forged.
+- **At most one open call per table**, enforced by a unique index on
+  `ServerCall.openTableId` (which holds the table id while open and `NULL`
+  once answered). Repeat presses — a nervous second tap, two phones at the
+  same table — return the existing call instead of creating another.
+- Acknowledging is a compare-and-set on `status = OPEN`, so exactly one
+  server can claim a call; the rest are told who took it.
+- `ACKNOWLEDGED` is terminal. A table needing the server again raises a new
+  call, which keeps "how many times did table 4 need us tonight" answerable.
+
+---
+
+## Serving an order once
+
+Two servers picking up the same Ready ticket must not both carry it out.
+
+The `Ready -> Served` transition is a **compare-and-set**: the update carries
+the previously-read status in its `WHERE` clause, so Postgres — not the
+application — decides the winner. Exactly one caller's update matches a row;
+the loser is told who beat them, by name, and no event is emitted for it.
+`Order.servedById` / `servedAt` are written by that same statement, so the
+attribution can never disagree with the status.
+
+Two distinct cases, both covered:
+
+- **Simultaneous** — both servers read `READY` before either writes. The
+  conditional update catches this.
+- **Sequential** — the second server arrives after the first has finished.
+  Caught up front, ahead of the generic transition rule, so the message names
+  the colleague who already took it rather than reading
+  "cannot transition an order from SERVED to SERVED".
 
 ---
 
@@ -531,3 +608,74 @@ Implement the project in phases. Always finish one phase completely before start
 - Online payment integration (design deferred until this phase, per Deferred Post-MVP)
 - Subscription plans and enforcement
 - Production deployment (Vercel / Railway / Postgres)
+
+---
+
+# Languages (English / العربية / Français)
+
+Three languages, chosen for where the product operates: Arabic and French
+are both read daily in Algeria, and English is the platform's default.
+
+## Scope
+
+Translated: the **customer app** (QR scan, menu, cart, orders, order
+status, reviews, call-the-server) and the **public listing** (landing
+page, restaurant browser, restaurant profile, delivery ordering).
+
+Not translated, deliberately:
+
+- **The staff dashboard.** It is pinned to English and LTR by a nested
+  provider in `app/staff/layout.tsx`, so an owner who browsed the public
+  site in Arabic doesn't sign in to a right-to-left English dashboard.
+- **Menu content** — dish names, descriptions, restaurant names. That is
+  restaurant-authored data in one language, and translating it would mean
+  per-language columns plus triple data entry for every restaurant. The
+  *interface* translates; "Chorba" stays "Chorba".
+- **Page `metadata`.** Read by crawlers and link unfurlers, which never
+  send the language cookie, so a translated title would just disagree
+  with whatever the next request renders.
+
+## How the language is chosen
+
+1. The `locale` cookie, if the visitor has used the switcher.
+2. Otherwise `Accept-Language`, matched on the language subtag — `fr-CA`
+   and `ar-MA` both resolve, since there is exactly one French and one
+   Arabic.
+3. Otherwise English.
+
+Resolved **server-side, in the root layout**, so `<html lang>` and
+`<html dir>` are correct on the first paint. This opts the app into
+dynamic rendering, which is the deliberate trade: an Arabic reader
+watching a left-to-right English page repaint itself right-to-left after
+hydration is far worse than losing static prerendering on routes that
+already fetch their content client-side.
+
+## Dictionaries
+
+`lib/i18n/dictionaries/{en,ar,fr}.ts`. English defines the `Dictionary`
+type; the other two are annotated with it, so a missing or misnamed key
+is a build error rather than a blank space a diner discovers.
+
+Phrases that vary take **arguments** rather than `{count}` placeholders.
+This is not stylistic: Arabic counts in singular, dual, 3–10 and 11+
+forms, and each language pluralises in its own file under its own rules
+(see `plural()` in `ar.ts`). No templating scheme would produce the right
+Arabic from the English string.
+
+## Right-to-left
+
+Arabic sets `dir="rtl"` on the document. Layout uses CSS **logical**
+properties throughout (`ps-`/`pe-`, `ms-`/`me-`, `start-`/`end-`,
+`text-start`) rather than physical ones, so nothing needs a mirrored
+stylesheet. Two exceptions are intentional:
+
+- `left-1/2` paired with `-translate-x-1/2` is a *centering* idiom, not a
+  direction, and stays physical (dialogs).
+- Direction-implying icons (arrows, chevrons) carry `rtl:rotate-180`, and
+  phone numbers and order references are marked `dir="ltr"` so they don't
+  get reordered inside Arabic text.
+
+Dates, currency and distances follow the chosen language via
+`useFormatters()` — translating the words while leaving "DZD 1,250.50"
+and "Aug 15, 2026" in place would leave untranslated exactly the half a
+diner reads most.

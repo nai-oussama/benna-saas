@@ -10,6 +10,7 @@ function buildUser(overrides: Partial<SafeUser> = {}): SafeUser {
     email: 'staff@example.test',
     name: 'Staff Member',
     role: StaffRole.MANAGER,
+    emailVerifiedAt: null,
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
     ...overrides,

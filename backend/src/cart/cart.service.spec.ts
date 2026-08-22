@@ -116,7 +116,12 @@ describe('CartService', () => {
 
       await expect(
         service.addItem(
-          { sessionId: SESSION_ID, restaurantId: RESTAURANT_ID, tableId: 't1' },
+          {
+            sessionId: SESSION_ID,
+            restaurantId: RESTAURANT_ID,
+            tableId: 't1',
+            qrToken: 'qr-token-1',
+          },
           { menuItemId: 'item-from-elsewhere' },
         ),
       ).rejects.toThrow(NotFoundException);
@@ -132,7 +137,12 @@ describe('CartService', () => {
 
       await expect(
         service.addItem(
-          { sessionId: SESSION_ID, restaurantId: RESTAURANT_ID, tableId: 't1' },
+          {
+            sessionId: SESSION_ID,
+            restaurantId: RESTAURANT_ID,
+            tableId: 't1',
+            qrToken: 'qr-token-1',
+          },
           { menuItemId: 'item-1' },
         ),
       ).rejects.toThrow(ConflictException);
@@ -146,7 +156,12 @@ describe('CartService', () => {
       const service = new CartService(prisma as unknown as PrismaService);
 
       await service.addItem(
-        { sessionId: SESSION_ID, restaurantId: RESTAURANT_ID, tableId: 't1' },
+        {
+          sessionId: SESSION_ID,
+          restaurantId: RESTAURANT_ID,
+          tableId: 't1',
+          qrToken: 'qr-token-1',
+        },
         { menuItemId: 'item-1', notes: 'extra ice' },
       );
 
@@ -178,7 +193,12 @@ describe('CartService', () => {
       const service = new CartService(prisma as unknown as PrismaService);
 
       await service.addItem(
-        { sessionId: SESSION_ID, restaurantId: RESTAURANT_ID, tableId: 't1' },
+        {
+          sessionId: SESSION_ID,
+          restaurantId: RESTAURANT_ID,
+          tableId: 't1',
+          qrToken: 'qr-token-1',
+        },
         { menuItemId: 'item-1' },
       );
 

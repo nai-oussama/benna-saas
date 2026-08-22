@@ -15,9 +15,10 @@ import { staffOrdersApi } from "@/lib/api/staff-orders";
 import { tablesApi } from "@/lib/api/tables";
 import {
   ALLOWED_ORDER_TRANSITIONS,
-  KITCHEN_STAFF_ALLOWED_TARGETS,
+  ROLE_ALLOWED_ORDER_TARGETS,
   type Order,
   type OrderStatus,
+  type StaffRole,
 } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useStaffRestaurantId } from "@/lib/auth/use-staff-restaurant";
@@ -36,12 +37,12 @@ const FILTERS: { value: OrderStatus | "ALL"; label: string }[] = [
   { value: "CANCELLED", label: "Cancelled" },
 ];
 
-function allowedTargetsFor(order: Order, role: string): OrderStatus[] {
+function allowedTargetsFor(order: Order, role: StaffRole): OrderStatus[] {
   const targets = ALLOWED_ORDER_TRANSITIONS[order.status];
-  if (role === "KITCHEN_STAFF") {
-    return targets.filter((t) => KITCHEN_STAFF_ALLOWED_TARGETS.has(t));
-  }
-  return targets;
+  const allowedForRole = ROLE_ALLOWED_ORDER_TARGETS[role];
+  return allowedForRole
+    ? targets.filter((target) => allowedForRole.has(target))
+    : targets;
 }
 
 export default function StaffOrdersPage() {
@@ -141,7 +142,11 @@ export default function StaffOrdersPage() {
               <OrderCard
                 key={order.id}
                 order={order}
-                tableLabel={tableLabel.get(order.tableId) ?? "?"}
+                // Delivery orders have no tableId; OrderCard shows the
+                // customer instead and ignores this.
+                tableLabel={
+                  order.tableId ? (tableLabel.get(order.tableId) ?? "?") : ""
+                }
                 currency={currency}
                 footer={
                   targets.length > 0 ? (

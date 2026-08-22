@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 import { StaffRole } from '@prisma/client';
 import { SafeUser } from '../../users/safe-user';
 
@@ -18,6 +18,14 @@ import { SafeUser } from '../../users/safe-user';
  * mutating anything — see "Multi-Tenant Isolation Strategy" for why this
  * is mandatory, not optional, per resource.
  */
+/**
+ * Module-level rather than injected: assertTenantAccess is a plain
+ * function called straight from controllers, and threading a provider
+ * through every call site to reach it would be a larger change than the
+ * thing being recorded.
+ */
+const logger = new Logger('TenantAccess');
+
 export function assertTenantAccess(
   user: SafeUser,
   resourceRestaurantId: string | null,
@@ -27,6 +35,22 @@ export function assertTenantAccess(
   }
 
   if (!resourceRestaurantId || user.restaurantId !== resourceRestaurantId) {
+    // Recorded before the throw, and deliberately *not* reflected in the
+    // response.
+    //
+    // Answering 404 rather than 403 is the right call for the caller —
+    // confirming that a resource exists in a restaurant you don't belong
+    // to is itself a leak, which is the whole reason for this file. But
+    // it also meant a staff account walking other tenants' ids produced
+    // log lines identical to somebody mistyping a URL, so the one
+    // signal that a tenant boundary was actually tested existed nowhere
+    // at all. The response stays indistinguishable; the log does not.
+    logger.warn(
+      `Tenant access denied: user=${user.id} role=${user.role} ` +
+        `restaurant=${user.restaurantId ?? 'none'} ` +
+        `requested=${resourceRestaurantId ?? 'none'}`,
+    );
+
     throw new NotFoundException();
   }
 }

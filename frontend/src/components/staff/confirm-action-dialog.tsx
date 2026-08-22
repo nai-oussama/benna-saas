@@ -14,6 +14,7 @@ import {
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
 import { Button, type buttonVariants } from "@/components/ui/button";
+import { useOptionalT } from "@/lib/i18n/i18n-provider";
 import type { VariantProps } from "class-variance-authority";
 
 /** Shared destructive/blocking-action confirmation, used by every staff
@@ -24,7 +25,7 @@ export function ConfirmActionDialog({
   triggerSize = "icon-sm",
   title,
   description,
-  confirmLabel = "Confirm",
+  confirmLabel,
   destructive = true,
   onConfirm,
 }: {
@@ -33,10 +34,15 @@ export function ConfirmActionDialog({
   triggerSize?: VariantProps<typeof buttonVariants>["size"];
   title: string;
   description: string;
+  /** Defaults to a translated "Confirm". */
   confirmLabel?: string;
   destructive?: boolean;
   onConfirm: () => Promise<void> | void;
 }) {
+  // Optional: this dialog started as staff-only chrome and is now also
+  // the customer app's "call a server" confirmation, which does have a
+  // locale. Staff keeps the English fallback.
+  const t = useOptionalT();
   const [isOpen, setIsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -61,7 +67,7 @@ export function ConfirmActionDialog({
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
-          <AlertDialogCancel>Cancel</AlertDialogCancel>
+          <AlertDialogCancel>{t.common.cancel}</AlertDialogCancel>
           <AlertDialogAction
             variant={destructive ? "destructive" : "default"}
             disabled={isLoading}
@@ -71,7 +77,7 @@ export function ConfirmActionDialog({
             }}
           >
             {isLoading ? <Loader2 className="animate-spin" /> : null}
-            {confirmLabel}
+            {confirmLabel ?? t.common.confirm}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

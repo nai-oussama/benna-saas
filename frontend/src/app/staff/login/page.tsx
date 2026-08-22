@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2, UtensilsCrossed } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -14,8 +15,14 @@ import {
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { BrowseRestaurantsLink } from "@/components/staff/browse-restaurants-link";
+import { ResendVerification } from "@/components/staff/resend-verification";
 import { ApiError } from "@/lib/api/client";
 import { useAuth } from "@/lib/auth/auth-context";
+
+/** Matches EMAIL_NOT_VERIFIED_CODE on the backend, surfaced by the API
+ * client as ApiError.errorCode. */
+const EMAIL_NOT_VERIFIED = "EmailNotVerified";
 
 export default function StaffLoginPage() {
   const { user, isLoading: isAuthLoading, login } = useAuth();
@@ -24,6 +31,9 @@ export default function StaffLoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
+  /** Set when the credentials were right but the address isn't confirmed
+   * — the one sign-in failure with an action attached to it. */
+  const [needsVerification, setNeedsVerification] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
@@ -35,12 +45,21 @@ export default function StaffLoginPage() {
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     setError(null);
+    setNeedsVerification(false);
     setIsSubmitting(true);
 
     try {
       await login(email, password);
       router.replace("/staff");
     } catch (err) {
+      // Branching on the code rather than the message: the backend
+      // tags this one 403 as EmailNotVerified precisely so the UI can
+      // offer the resend instead of leaving the user staring at a wall
+      // (see EmailNotVerifiedException).
+      if (err instanceof ApiError && err.errorCode === EMAIL_NOT_VERIFIED) {
+        setNeedsVerification(true);
+      }
+
       setError(
         err instanceof ApiError
           ? err.message
@@ -80,7 +99,15 @@ export default function StaffLoginPage() {
                 />
               </div>
               <div className="flex flex-col gap-1.5">
-                <Label htmlFor="password">Password</Label>
+                <div className="flex items-baseline justify-between gap-2">
+                  <Label htmlFor="password">Password</Label>
+                  <Link
+                    href="/staff/forgot-password"
+                    className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+                  >
+                    Forgot password?
+                  </Link>
+                </div>
                 <Input
                   id="password"
                   type="password"
@@ -91,9 +118,15 @@ export default function StaffLoginPage() {
                 />
               </div>
               {error ? (
-                <Alert variant="destructive">
+                <Alert variant={needsVerification ? "default" : "destructive"}>
                   <AlertDescription>{error}</AlertDescription>
                 </Alert>
+              ) : null}
+              {needsVerification ? (
+                <ResendVerification
+                  email={email}
+                  label="Send me a new confirmation link"
+                />
               ) : null}
               <Button
                 type="submit"
@@ -108,8 +141,23 @@ export default function StaffLoginPage() {
                 )}
               </Button>
             </form>
+            <div className="mt-6 border-t pt-5 text-center">
+              <p className="text-sm text-muted-foreground">
+                Don&apos;t have a restaurant account yet?
+              </p>
+              <Button
+                nativeButton={false}
+                render={<Link href="/staff/register" />}
+                variant="outline"
+                size="lg"
+                className="mt-3 w-full"
+              >
+                Create a restaurant account
+              </Button>
+            </div>
           </CardContent>
         </Card>
+        <BrowseRestaurantsLink />
       </div>
     </div>
   );

@@ -12,11 +12,15 @@ import { SessionExpiredState } from "@/components/customer/session-expired";
 import { customerOrdersApi } from "@/lib/api/customer-orders";
 import { useCustomer } from "@/lib/customer/customer-provider";
 import { useAsync } from "@/lib/hooks/use-async";
-import { formatDateTime, formatMoney } from "@/lib/format";
+import { useT } from "@/lib/i18n/i18n-provider";
+import { useFormatters } from "@/lib/i18n/use-formatters";
+import { DEFAULT_CURRENCY } from "@/lib/format";
 
 export default function CustomerOrdersPage() {
   const { restaurant } = useCustomer();
-  const currency = restaurant?.currency ?? "USD";
+  const t = useT();
+  const format = useFormatters();
+  const currency = restaurant?.currency ?? DEFAULT_CURRENCY;
 
   const fetchOrders = useCallback(() => customerOrdersApi.list(), []);
   const { data: orders, error, errorStatusCode, isLoading } =
@@ -28,7 +32,9 @@ export default function CustomerOrdersPage() {
 
   return (
     <div className="flex flex-1 flex-col gap-3 p-4">
-      <h1 className="font-heading text-lg font-semibold">Your orders</h1>
+      <h1 className="font-heading text-lg font-semibold">
+        {t.customer.orders.title}
+      </h1>
 
       {isLoading ? (
         <ListSkeleton count={3} />
@@ -49,14 +55,15 @@ export default function CustomerOrdersPage() {
                   <OrderStatusBadge status={order.status} />
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {formatDateTime(order.createdAt)}
+                  {format.dateTime(order.createdAt)}
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-sm font-medium">
-                  {formatMoney(order.total, currency)}
+                  {format.money(order.total, currency)}
                 </span>
-                <ChevronRight className="size-4 text-muted-foreground" />
+                {/* Points along the reading direction, so it flips in Arabic. */}
+                <ChevronRight className="size-4 text-muted-foreground rtl:rotate-180" />
               </div>
             </Link>
           ))}
@@ -64,11 +71,11 @@ export default function CustomerOrdersPage() {
       ) : (
         <EmptyState
           icon={ReceiptText}
-          title="No orders yet"
-          description="Anything you order from this table will show up here so you can track it."
+          title={t.customer.orders.empty}
+          description={t.customer.orders.emptyDescription}
           action={
             <Button nativeButton={false} render={<Link href="/menu" />}>
-              Browse the menu
+              {t.customer.orders.browseMenu}
             </Button>
           }
         />

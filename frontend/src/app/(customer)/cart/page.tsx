@@ -14,13 +14,17 @@ import { ApiError } from "@/lib/api/client";
 import { customerOrdersApi } from "@/lib/api/customer-orders";
 import type { CartItemView } from "@/lib/api/types";
 import { useCustomer } from "@/lib/customer/customer-provider";
-import { formatMoney } from "@/lib/format";
+import { useT } from "@/lib/i18n/i18n-provider";
+import { useFormatters } from "@/lib/i18n/use-formatters";
+import { DEFAULT_CURRENCY } from "@/lib/format";
 
 export default function CartPage() {
   const router = useRouter();
   const { restaurant, cart, isCartLoading, isCartSessionExpired, refreshCart } =
     useCustomer();
-  const currency = restaurant?.currency ?? "USD";
+  const t = useT();
+  const format = useFormatters();
+  const currency = restaurant?.currency ?? DEFAULT_CURRENCY;
 
   const [busyItemId, setBusyItemId] = useState<string | null>(null);
   const [isPlacingOrder, setIsPlacingOrder] = useState(false);
@@ -32,7 +36,7 @@ export default function CartPage() {
       refreshCart();
     } catch (err) {
       toast.error(
-        err instanceof ApiError ? err.message : "Couldn't update that item.",
+        err instanceof ApiError ? err.message : t.customer.cart.updateFailed,
       );
     } finally {
       setBusyItemId(null);
@@ -46,7 +50,7 @@ export default function CartPage() {
       refreshCart();
     } catch (err) {
       toast.error(
-        err instanceof ApiError ? err.message : "Couldn't save that note.",
+        err instanceof ApiError ? err.message : t.customer.cart.noteFailed,
       );
     }
   }
@@ -55,11 +59,11 @@ export default function CartPage() {
     setBusyItemId(item.id);
     try {
       await cartApi.removeItem(item.id);
-      toast.success(`Removed ${item.name}`);
+      toast.success(t.customer.cart.removed(item.name));
       refreshCart();
     } catch (err) {
       toast.error(
-        err instanceof ApiError ? err.message : "Couldn't remove that item.",
+        err instanceof ApiError ? err.message : t.customer.cart.removeFailed,
       );
     } finally {
       setBusyItemId(null);
@@ -74,7 +78,7 @@ export default function CartPage() {
       router.push(`/orders/${order.id}`);
     } catch (err) {
       toast.error(
-        err instanceof ApiError ? err.message : "Couldn't place your order.",
+        err instanceof ApiError ? err.message : t.customer.cart.orderFailed,
       );
     } finally {
       setIsPlacingOrder(false);
@@ -98,12 +102,12 @@ export default function CartPage() {
       <div className="flex flex-1 items-center justify-center p-4">
         <EmptyState
           icon={ShoppingBag}
-          title="Your cart is empty"
-          description="Add something from the menu to get started."
+          title={t.customer.cart.empty}
+          description={t.customer.cart.emptyDescription}
           className="w-full"
           action={
             <Button nativeButton={false} render={<Link href="/menu" />}>
-              Browse menu
+              {t.customer.cart.browseMenu}
             </Button>
           }
         />
@@ -123,13 +127,13 @@ export default function CartPage() {
                 <p className="text-sm font-medium">
                   {item.name}
                   {!item.available ? (
-                    <span className="ml-2 text-xs font-normal text-destructive">
-                      No longer available
+                    <span className="ms-2 text-xs font-normal text-destructive">
+                      {t.customer.cart.noLongerAvailable}
                     </span>
                   ) : null}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {formatMoney(item.price, currency)} each
+                  {t.customer.cart.each(format.money(item.price, currency))}
                 </p>
               </div>
               <Button
@@ -165,13 +169,13 @@ export default function CartPage() {
                 </Button>
               </div>
               <p className="text-sm font-medium">
-                {formatMoney(item.lineTotal, currency)}
+                {format.money(item.lineTotal, currency)}
               </p>
             </div>
 
             <Textarea
               defaultValue={item.notes ?? ""}
-              placeholder="Add a note (e.g. no onions)"
+              placeholder={t.customer.cart.notePlaceholder}
               rows={1}
               className="mt-2 min-h-8 text-xs"
               onBlur={(e) => updateNotes(item, e.target.value)}
@@ -183,15 +187,15 @@ export default function CartPage() {
       <div className="fixed inset-x-0 bottom-0 mx-auto w-full max-w-2xl border-t bg-background p-4">
         <div className="mb-2 flex items-center justify-between text-sm">
           <span className="text-muted-foreground">
-            {cart.itemCount} item{cart.itemCount === 1 ? "" : "s"}
+            {t.customer.cart.itemCount(cart.itemCount)}
           </span>
           <span className="font-heading text-base font-semibold">
-            {formatMoney(cart.totalPrice, currency)}
+            {format.money(cart.totalPrice, currency)}
           </span>
         </div>
         {hasUnavailableItems ? (
           <p className="mb-2 text-xs text-destructive">
-            Remove unavailable items before placing your order.
+            {t.customer.cart.removeUnavailable}
           </p>
         ) : null}
         <Button
@@ -201,7 +205,7 @@ export default function CartPage() {
           onClick={handlePlaceOrder}
         >
           {isPlacingOrder ? <Loader2 className="animate-spin" /> : null}
-          Place order
+          {t.customer.cart.placeOrder}
         </Button>
       </div>
     </div>

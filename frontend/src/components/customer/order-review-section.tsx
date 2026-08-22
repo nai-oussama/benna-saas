@@ -10,8 +10,10 @@ import { StarRatingDisplay, StarRatingInput } from "@/components/shared/star-rat
 import { ApiError } from "@/lib/api/client";
 import { customerReviewsApi } from "@/lib/api/customer-reviews";
 import { useAsync } from "@/lib/hooks/use-async";
+import { useT } from "@/lib/i18n/i18n-provider";
 
 export function OrderReviewSection({ orderId }: { orderId: string }) {
+  const t = useT();
   const fetchReview = useCallback(
     () => customerReviewsApi.findMine(orderId),
     [orderId],
@@ -26,18 +28,18 @@ export function OrderReviewSection({ orderId }: { orderId: string }) {
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
     if (rating === 0) {
-      setError("Choose a star rating.");
+      setError(t.customer.review.chooseRating);
       return;
     }
     setError(null);
     setIsSubmitting(true);
     try {
       await customerReviewsApi.create(orderId, rating, comment || undefined);
-      toast.success("Thanks for your feedback!");
+      toast.success(t.customer.review.thanks);
       refetch();
     } catch (err) {
       setError(
-        err instanceof ApiError ? err.message : "Couldn't submit your review.",
+        err instanceof ApiError ? err.message : t.customer.review.submitFailed,
       );
     } finally {
       setIsSubmitting(false);
@@ -51,7 +53,7 @@ export function OrderReviewSection({ orderId }: { orderId: string }) {
         aria-busy="true"
         className="flex justify-center rounded-xl border py-8"
       >
-        <span className="sr-only">Loading your review</span>
+        <span className="sr-only">{t.shared.loading.review}</span>
         <Loader2 aria-hidden className="size-5 animate-spin text-muted-foreground" />
       </div>
     );
@@ -62,7 +64,7 @@ export function OrderReviewSection({ orderId }: { orderId: string }) {
       <div className="rounded-xl border bg-muted/30 p-4">
         <div className="flex items-center gap-2">
           <CheckCircle2 className="size-4 text-primary" />
-          <p className="text-sm font-medium">Thanks for your review</p>
+          <p className="text-sm font-medium">{t.customer.review.thanksTitle}</p>
         </div>
         <div className="mt-2">
           <StarRatingDisplay rating={review.rating} />
@@ -83,18 +85,18 @@ export function OrderReviewSection({ orderId }: { orderId: string }) {
     >
       <div>
         <p className="font-heading text-sm font-semibold">
-          How was everything?
+          {t.customer.review.prompt}
         </p>
         <p className="mt-0.5 text-xs text-muted-foreground">
-          Your feedback goes straight to the restaurant.
+          {t.customer.review.promptDescription}
         </p>
       </div>
       <StarRatingInput value={rating} onChange={setRating} />
       <Textarea
         value={comment}
         onChange={(e) => setComment(e.target.value)}
-        placeholder="Add a comment (optional)"
-        aria-label="Review comment"
+        placeholder={t.customer.review.commentPlaceholder}
+        aria-label={t.customer.review.commentAria}
         rows={2}
       />
       {error ? (
@@ -104,7 +106,7 @@ export function OrderReviewSection({ orderId }: { orderId: string }) {
       ) : null}
       <Button type="submit" size="lg" disabled={isSubmitting}>
         {isSubmitting ? <Loader2 className="animate-spin" /> : null}
-        Submit review
+        {t.customer.review.submit}
       </Button>
     </form>
   );

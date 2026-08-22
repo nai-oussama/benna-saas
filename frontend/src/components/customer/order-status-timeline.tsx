@@ -1,6 +1,8 @@
+"use client";
+
 import { Check } from "lucide-react";
 import type { OrderStatus } from "@/lib/api/types";
-import { formatOrderStatus } from "@/lib/format";
+import { useT } from "@/lib/i18n/i18n-provider";
 import { cn } from "@/lib/utils";
 
 const TIMELINE_STATUSES: OrderStatus[] = [
@@ -12,25 +14,16 @@ const TIMELINE_STATUSES: OrderStatus[] = [
   "PAID",
 ];
 
-/** What the diner is actually waiting on at each step, in their terms. */
-const STEP_HINTS: Record<OrderStatus, string> = {
-  PENDING: "Sent to the kitchen — waiting to be accepted.",
-  ACCEPTED: "The kitchen has your order.",
-  PREPARING: "Your food is being made.",
-  READY: "Ready — a server is bringing it over.",
-  SERVED: "Enjoy your meal!",
-  PAID: "Paid. Thanks for dining with us.",
-  CANCELLED: "",
-};
-
 export function OrderStatusTimeline({ status }: { status: OrderStatus }) {
+  const t = useT();
+
   if (status === "CANCELLED") {
     return (
       <div
         role="status"
         className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-center text-sm font-medium text-destructive"
       >
-        This order was cancelled.
+        {t.customer.orderStatus.cancelled}
       </div>
     );
   }
@@ -90,11 +83,11 @@ export function OrderStatusTimeline({ status }: { status: OrderStatus }) {
                   !isComplete && !isCurrent && "text-muted-foreground",
                 )}
               >
-                {formatOrderStatus(step)}
+                {t.orderStatus[step]}
               </p>
               {isCurrent ? (
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  {STEP_HINTS[step]}
+                  {t.customer.orderStatus.hints[step]}
                 </p>
               ) : null}
             </div>

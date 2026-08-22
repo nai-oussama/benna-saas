@@ -39,3 +39,25 @@ prisma/migrations/dev/
 
 # Docker volumes (if any local bind-mounts are used)
 docker/data/
+
+# Uploaded images (logos, cover photos, menu-item pictures). User content
+# written at runtime by UploadsService — never part of the source tree.
+backend/uploads/
+
+# Payment receipts. Never served statically and never public (see
+# PaymentProofsService) — and, unlike the directory above, these are
+# somebody's bank screenshots, so committing one would be a genuine leak.
+backend/private-uploads/
+
+# A loose Resend API key was found here as a bare file at the repo root.
+# Root-anchored so it cannot match the real source directories named
+# "api" (frontend/src/lib/api, and any future one) — an unanchored
+# "api" pattern would silently stop tracking those.
+/api
+
+# Claude Code local state: machine-specific settings and a full duplicate
+# repo checkout under worktrees/ (243 files). Neither belongs in history.
+.claude/
+
+# Stray Next.js trace output that lands in the backend directory.
+backend/.next/

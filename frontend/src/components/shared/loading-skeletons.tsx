@@ -1,5 +1,8 @@
+"use client";
+
 import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useOptionalT } from "@/lib/i18n/i18n-provider";
 
 /**
  * Loading placeholders shaped like the content they stand in for, used
@@ -134,8 +137,13 @@ export function KitchenBoardSkeleton({ columns = 4 }: { columns?: number }) {
 
 /** Matches the stacked row lists (customer orders, staff reviews). */
 export function ListSkeleton({ count = 4 }: { count?: number }) {
+  const t = useOptionalT();
+
   return (
-    <LoadingRegion label="Loading list" className="flex flex-col gap-2.5">
+    <LoadingRegion
+      label={t.shared.loading.list}
+      className="flex flex-col gap-2.5"
+    >
       {Array.from({ length: count }).map((_, index) => (
         <div
           key={index}
@@ -225,10 +233,39 @@ export function ChartCardSkeleton({ bars = 5 }: { bars?: number }) {
   );
 }
 
+/** Matches the public restaurant listing's cover-image card grid. */
+export function RestaurantGridSkeleton({ count = 6 }: { count?: number }) {
+  const t = useOptionalT();
+
+  return (
+    <LoadingRegion
+      label={t.shared.loading.restaurants}
+      className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3"
+    >
+      {Array.from({ length: count }).map((_, index) => (
+        <div key={index} className="overflow-hidden rounded-2xl border">
+          <Skeleton className="aspect-16/10 rounded-none" />
+          <div className="flex flex-col gap-2 p-4">
+            <div className="flex justify-between gap-3">
+              <Skeleton className="h-4 w-2/5" />
+              <Skeleton className="h-4 w-12" />
+            </div>
+            <Skeleton className="h-3 w-20" />
+            <Skeleton className="h-3.5 w-full" />
+            <Skeleton className="h-3 w-1/2" />
+          </div>
+        </div>
+      ))}
+    </LoadingRegion>
+  );
+}
+
 /** Matches the customer menu's category → item-row structure. */
 export function MenuSkeleton({ sections = 2 }: { sections?: number }) {
+  const t = useOptionalT();
+
   return (
-    <LoadingRegion label="Loading menu" className="flex flex-col gap-6">
+    <LoadingRegion label={t.shared.loading.menu} className="flex flex-col gap-6">
       {Array.from({ length: sections }).map((_, sectionIndex) => (
         <div key={sectionIndex} className="flex flex-col gap-3">
           <Skeleton className="h-5 w-32" />

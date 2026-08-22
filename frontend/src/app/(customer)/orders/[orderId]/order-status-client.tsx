@@ -9,12 +9,16 @@ import { LiveIndicator } from "@/components/shared/live-indicator";
 import { customerOrdersApi } from "@/lib/api/customer-orders";
 import { useCustomer } from "@/lib/customer/customer-provider";
 import { useAsync } from "@/lib/hooks/use-async";
-import { formatDateTime, formatMoney } from "@/lib/format";
+import { useT } from "@/lib/i18n/i18n-provider";
+import { useFormatters } from "@/lib/i18n/use-formatters";
+import { DEFAULT_CURRENCY } from "@/lib/format";
 import { createSocket } from "@/lib/socket";
 
 export function OrderStatusClient({ orderId }: { orderId: string }) {
   const { restaurant } = useCustomer();
-  const currency = restaurant?.currency ?? "USD";
+  const t = useT();
+  const format = useFormatters();
+  const currency = restaurant?.currency ?? DEFAULT_CURRENCY;
 
   const fetchOrder = useCallback(
     () => customerOrdersApi.get(orderId),
@@ -71,9 +75,11 @@ export function OrderStatusClient({ orderId }: { orderId: string }) {
     <div className="flex flex-col gap-6 p-4">
       <div className="flex items-center justify-between">
         <div>
-          <p className="font-heading text-lg font-semibold">Order status</p>
+          <p className="font-heading text-lg font-semibold">
+            {t.customer.orderStatus.title}
+          </p>
           <p className="text-xs text-muted-foreground">
-            Placed {formatDateTime(order.createdAt)}
+            {t.customer.orderStatus.placedAt(format.dateTime(order.createdAt))}
           </p>
         </div>
         <LiveIndicator isConnected={isConnected} />
@@ -82,7 +88,9 @@ export function OrderStatusClient({ orderId }: { orderId: string }) {
       <OrderStatusTimeline status={order.status} />
 
       <div className="rounded-xl border p-4">
-        <p className="mb-2 text-sm font-medium">Order details</p>
+        <p className="mb-2 text-sm font-medium">
+          {t.customer.orderStatus.details}
+        </p>
         <ul className="flex flex-col gap-1.5 text-sm">
           {order.items.map((item) => (
             <li key={item.id} className="flex justify-between gap-2">
@@ -90,7 +98,7 @@ export function OrderStatusClient({ orderId }: { orderId: string }) {
                 {item.quantity}× {item.name}
               </span>
               <span className="text-muted-foreground">
-                {formatMoney(
+                {format.money(
                   (Number(item.price) * item.quantity).toFixed(2),
                   currency,
                 )}
@@ -99,8 +107,8 @@ export function OrderStatusClient({ orderId }: { orderId: string }) {
           ))}
         </ul>
         <div className="mt-2 flex justify-between border-t pt-2 text-sm font-medium">
-          <span>Total</span>
-          <span>{formatMoney(order.total, currency)}</span>
+          <span>{t.common.total}</span>
+          <span>{format.money(order.total, currency)}</span>
         </div>
       </div>
 

@@ -1,5 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
-import { Order, OrderStatus, Prisma, Review } from '@prisma/client';
+import { Order, OrderStatus, OrderType, Prisma, Review } from '@prisma/client';
 import { PrismaService } from '../database';
 import { ReviewsService } from './reviews.service';
 
@@ -13,8 +13,14 @@ function buildOrder(overrides: Partial<Order> = {}): Order {
     restaurantId: RESTAURANT_ID,
     tableId: 'table-1',
     customerSessionId: SESSION_ID,
+    type: OrderType.DINE_IN,
+    customerName: null,
+    customerPhone: null,
+    deliveryAddress: null,
     status: OrderStatus.PAID,
     total: new Prisma.Decimal('20.00'),
+    servedById: null,
+    servedAt: null,
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
     ...overrides,
@@ -56,6 +62,7 @@ const session = {
   sessionId: SESSION_ID,
   restaurantId: RESTAURANT_ID,
   tableId: 't1',
+  qrToken: 'qr-token-1',
 };
 
 describe('ReviewsService', () => {

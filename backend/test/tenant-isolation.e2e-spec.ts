@@ -1,5 +1,4 @@
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient } from '@prisma/client';
+import { createTestPrismaClient } from './utils/prisma-client';
 import {
   TenantFixture,
   seedTenant,
@@ -26,9 +25,7 @@ import {
  * `npm run prisma:migrate:dev` in the backend README.
  */
 describe('Tenant isolation (baseline)', () => {
-  const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
-  });
+  const prisma = createTestPrismaClient();
   let tenantA: TenantFixture;
   let tenantB: TenantFixture;
 

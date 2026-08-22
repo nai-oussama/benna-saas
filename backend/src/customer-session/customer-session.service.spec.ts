@@ -1,4 +1,5 @@
 import { ConfigService } from '@nestjs/config';
+import * as jwt from 'jsonwebtoken';
 import { AppConfig } from '../config/configuration';
 import { CustomerSessionService } from './customer-session.service';
 
@@ -36,6 +37,7 @@ describe('CustomerSessionService', () => {
       sessionId: 'session-1',
       restaurantId: 'restaurant-1',
       tableId: 'table-1',
+      qrToken: 'qr-token-1',
     });
     const payload = service.verify(token);
 
@@ -43,6 +45,51 @@ describe('CustomerSessionService', () => {
       sessionId: 'session-1',
       restaurantId: 'restaurant-1',
       tableId: 'table-1',
+      qrToken: 'qr-token-1',
+    });
+  });
+
+  // A token can be perfectly signed and still be unusable. Every field
+  // below is handed straight to a Prisma `where`, and Prisma drops an
+  // `undefined` filter rather than matching nothing — so a payload
+  // missing one would widen "my cart" into "every cart".
+  describe('payload shape', () => {
+    const complete = {
+      sessionId: 'session-1',
+      restaurantId: 'restaurant-1',
+      tableId: 'table-1',
+      qrToken: 'qr-token-1',
+    };
+
+    it.each(['sessionId', 'restaurantId', 'tableId', 'qrToken'] as const)(
+      'rejects a correctly-signed token with no %s',
+      (field) => {
+        const service = new CustomerSessionService(buildConfigService());
+        const partial = { ...complete };
+        delete partial[field];
+
+        // Signed with the service's own secret, so this fails on shape
+        // alone — the signature is entirely valid.
+        const token = jwt.sign(partial, 'a'.repeat(32), { algorithm: 'HS256' });
+
+        expect(() => service.verify(token)).toThrow();
+      },
+    );
+
+    it('rejects a token whose fields are present but empty', () => {
+      const service = new CustomerSessionService(buildConfigService());
+      const token = jwt.sign({ ...complete, sessionId: '' }, 'a'.repeat(32), {
+        algorithm: 'HS256',
+      });
+
+      expect(() => service.verify(token)).toThrow();
+    });
+
+    it('rejects a token signed with an algorithm we never issue', () => {
+      const service = new CustomerSessionService(buildConfigService());
+      const token = jwt.sign(complete, 'a'.repeat(32), { algorithm: 'HS512' });
+
+      expect(() => service.verify(token)).toThrow();
     });
   });
 
@@ -58,6 +105,7 @@ describe('CustomerSessionService', () => {
       sessionId: 's',
       restaurantId: 'r',
       tableId: 't',
+      qrToken: 'qr-token-1',
     });
 
     expect(() => serviceB.verify(token)).toThrow();
@@ -72,6 +120,7 @@ describe('CustomerSessionService', () => {
       sessionId: 's',
       restaurantId: 'r',
       tableId: 't',
+      qrToken: 'qr-token-1',
     });
 
     expect(() => service.verify(token)).toThrow(/expired/i);

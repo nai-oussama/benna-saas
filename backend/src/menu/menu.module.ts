@@ -7,5 +7,8 @@ import { MenuService } from './menu.service';
   imports: [CustomerSessionModule],
   controllers: [MenuController],
   providers: [MenuService],
+  // Exported for DiscoveryModule's public restaurant profile, which shows
+  // the same menu projection without a customer session.
+  exports: [MenuService],
 })
 export class MenuModule {}

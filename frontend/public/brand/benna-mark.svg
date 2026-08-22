@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Benna">
+  <title>Benna</title>
+
+  <!-- App mark: the lockup's cutlery on the brand teal. Pure geometry, no
+       text, so this one is safe to render anywhere (favicon, header, PWA). -->
+
+  <rect width="512" height="512" rx="116" fill="#12707A" />
+
+  <g fill="#E8C88A" transform="translate(-450.7 -94.8) scale(1.15)">
+    <!-- fork -->
+    <g>
+      <rect x="535" y="176" width="12" height="92" rx="6" />
+      <rect x="557" y="168" width="12" height="100" rx="6" />
+      <rect x="579" y="168" width="12" height="100" rx="6" />
+      <rect x="601" y="176" width="12" height="92" rx="6" />
+      <path d="M535 256h78v14c0 24-12.5 37-27 42.5V430a12 12 0 0 1-24 0V312.5c-14.5-5.5-27-18.5-27-42.5z" />
+    </g>
+    <!-- knife -->
+    <g>
+      <path d="M656 304v-52c0-38 6-68 14-86a6 6 0 0 1 10 0c8 18 14 48 14 86v52z" />
+      <rect x="662" y="296" width="26" height="140" rx="13" />
+    </g>
+  </g>
+</svg>

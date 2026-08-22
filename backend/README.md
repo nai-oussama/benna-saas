@@ -89,13 +89,15 @@ Phase 2; `Order`, `OrderItem` from Phase 3; `Review` from Phase 4).
 npm run prisma:seed
 ```
 
-There is no self-service staff signup — employees are provisioned by an
-Owner/Manager, not a public registration endpoint (see
-`PROJECT_REQUIREMENTS.md`) — so the first login-able accounts have to come
-from a seed. Creates a demo restaurant plus an `OWNER`, `MANAGER`,
-`KITCHEN_STAFF`, and a restaurant-less `SYSTEM_ADMIN`. Idempotent; prints
-each account's email/password to the console. Override the owner's
-credentials via `SEED_OWNER_EMAIL`/`SEED_OWNER_PASSWORD` in `.env`.
+Registration (`POST /auth/register`) creates a restaurant with its Owner,
+and employees are provisioned from there — but a dev database needs an
+account of every role, including a `SYSTEM_ADMIN`, without clicking
+through any of that. Creates a demo restaurant plus an `OWNER`,
+`MANAGER`, `KITCHEN_STAFF`, and a restaurant-less `SYSTEM_ADMIN`, along
+with the extra restaurants the public listing needs to look like a
+listing. Idempotent; prints each account's email/password to the console.
+Override the owner's credentials via
+`SEED_OWNER_EMAIL`/`SEED_OWNER_PASSWORD` in `.env`.
 
 ### 6. Start the API
 
@@ -159,13 +161,37 @@ the local database).
 src/
 ├── auth/                     Staff email/password authentication
 │   ├── strategies/jwt.strategy.ts  Verifies the Bearer token, re-checks the
-│   │                                user still exists on every request
-│   ├── dto/login.dto.ts
-│   ├── auth.controller.ts    POST /auth/login (public), GET /auth/me
-│   ├── auth.service.ts       validateUser() / login() — hashing, JWT signing
+│   │                                user still exists on every request, and
+│   │                                refuses tokens predating a password change
+│   ├── dto/                  login, register, verify-email, resend-verification,
+│   │                          forgot-password, reset-password, set-staff-password
+│   ├── auth.controller.ts    POST /auth/login, /register, /verify-email,
+│   │                          /resend-verification, /forgot-password,
+│   │                          /reset-password (all public), GET /auth/me
+│   ├── auth.service.ts       validateUser() / login() / register(),
+│   │                          verification + reset flows, impersonate().
+│   │                          login() is where an unverified account is
+│   │                          refused a token at all
+│   ├── auth-tokens.service.ts  Issues/redeems the emailed single-use links.
+│   │                            Stores only a SHA-256 digest; consumption is
+│   │                            a conditional UPDATE, so a double-clicked
+│   │                            link is spent exactly once
+│   ├── staff-credentials.controller.ts  An Owner's authority over the other
+│   │                            accounts in their restaurant — mail a reset
+│   │                            link, set a password, "sign in as"
 │   └── auth.module.ts
-├── users/                    Staff user lookups (read-only for now)
-│   ├── users.service.ts      findByEmail / findById, used by AuthModule
+├── mail/                     Transactional email over Resend
+│   ├── mail.service.ts       Never throws; logs the message (link included)
+│   │                          when RESEND_API_KEY is unset
+│   ├── templates/action-email.ts  The one shape sent: explanation + button,
+│   │                               as HTML and plain text, values escaped
+│   └── mail.module.ts
+├── users/                    Staff accounts: auth lookups + employee mgmt
+│   ├── dto/create-staff-user.dto.ts  Role allow-list: MANAGER/KITCHEN_STAFF
+│   ├── users.controller.ts   /restaurants/:restaurantId/staff[/...]
+│   ├── users.service.ts      Lookups for AuthModule, staff create/remove,
+│   │                          password/verification writes, and the
+│   │                          tenant+Owner pair registration makes
 │   └── safe-user.ts          SafeUser type — User minus passwordHash
 ├── restaurants/               Restaurant CRUD (the tenant root itself)
 │   ├── dto/                    Create/UpdateRestaurantDto
@@ -187,6 +213,11 @@ src/
 │   ├── qr.controller.ts        POST /qr/:qrToken/scan
 │   └── qr.service.ts           Resolves Table+Restaurant by qrToken,
 │                               signs a fresh per-scan session
+├── uploads/                   Image uploads (logos, covers, item photos)
+│   ├── uploads.controller.ts   POST /uploads/image (multipart, staff-only)
+│   └── uploads.service.ts      Validates by file signature, not by the
+│                               client's Content-Type; generates the
+│                               filename; writes to UPLOAD_DIR
 ├── categories/                Category CRUD, nested under a restaurant
 │   ├── dto/                    Create/UpdateCategoryDto
 │   ├── categories.controller.ts  /restaurants/:restaurantId/categories[/...]
@@ -234,10 +265,13 @@ src/
 │                               average order value, best/worst sellers —
 │                               see "Manager Dashboard" for exact windows
 ├── common/                   Cross-cutting concerns shared by all modules
-│   ├── decorators/            Public(), Roles(), CurrentUser(),
-│   │                          CurrentCustomerSession()
+│   ├── decorators/            Public(), AllowUnverified(), Roles(),
+│   │                          CurrentUser(), CurrentCustomerSession()
+│   ├── exceptions/             EmailNotVerifiedException — the tagged 403
+│   │                           the sign-in screen branches on
 │   ├── filters/                AllExceptionsFilter — global error handling
-│   ├── guards/                 JwtAuthGuard, RolesGuard (both global, staff);
+│   ├── guards/                 JwtAuthGuard, EmailVerifiedGuard, RolesGuard
+│   │                           (all three global, staff);
 │   │                           CustomerSessionGuard (local, customer-facing)
 │   ├── interceptors/           TransformInterceptor — response envelope
 │   └── utils/
@@ -295,12 +329,49 @@ test/
 ├── analytics.e2e-spec.ts         Role restriction (Kitchen Staff forbidden),
 │                                 tenant isolation, revenue/count/best-seller
 │                                 correctness against seeded paid orders
+├── auth-email-verification.e2e-spec.ts  Sign-up mail, redeeming the link,
+│                                 expiry/single-use, resend, and the gate:
+│                                 login refused and every protected route
+│                                 403 until the address is confirmed
+├── auth-registration.e2e-spec.ts  Registration as an attack surface —
+│                                 duplicate addresses answered identically
+│                                 (status, body, and mail sent), and the
+│                                 hourly rate limit
+├── auth-password-reset.e2e-spec.ts  forgot -> emailed link -> reset;
+│                                 non-disclosure of unknown addresses, and
+│                                 eviction of sessions on the old password
+├── staff-credentials.e2e-spec.ts  An Owner mailing a reset link or setting
+│                                 a staff password, plus the full
+│                                 who-may-touch-whom matrix
+├── staff-impersonation.e2e-spec.ts  "Sign in as": the borrowed session
+│                                 carries the target's role and no more,
+│                                 can't chain, can't cross a tenant
+├── jest-e2e.js                   Jest config, as .js rather than .json so
+│                                 its notes can be real comments instead of
+│                                 `_comment_` keys Jest rejects as unknown
+│                                 options (six warnings per run)
 └── utils/
+    ├── load-env.ts               setupFiles hook: loads .env before any
+    │                             spec module body runs — specs build their
+    │                             Prisma client at module scope and pg
+    │                             captures the connection string eagerly
+    ├── prisma-client.ts          createTestPrismaClient(): the one place
+    │                             the driver adapter is constructed
+    ├── mailbox.ts                TestMailbox — always swapped in for
+    │                             MailService, and the only way to observe
+    │                             a token (the DB stores only its digest)
+    ├── response.ts               Typed readers for supertest bodies
     ├── test-app.ts               Shared e2e bootstrap (mirrors main.ts)
     └── tenant-fixtures.ts        Two-tenant seed/teardown, real login
                                   creds, seedAdditionalUser() for
                                   multi-role-per-tenant test scenarios
 ```
+
+The e2e suite runs against a **real** Postgres (`maxWorkers: 1`, shared
+database) and requires `DATABASE_URL` plus applied migrations; email is
+the one thing stubbed. Several suites are deliberately sequential — a
+lifecycle test sets up what the next one asserts — so `--randomize` is
+not meaningful here.
 
 Further business modules will each get their own folder under `src/`
 following the same pattern as `restaurants/`/`tables/`/`orders/`: a
@@ -358,10 +429,19 @@ Model" in `PROJECT_REQUIREMENTS.md`.
   endpoints — the latter two authenticate via the customer session
   cookie instead, via `CustomerSessionGuard`, a completely separate
   mechanism from this staff JWT; see "QR Scan & Customer Session").
+- An authenticated route additionally requires a **confirmed email
+  address** (`EmailVerifiedGuard`, also global) — `403` with
+  `error: "EmailNotVerified"` otherwise. `@AllowUnverified()` is the only
+  opt-out, and `GET /auth/me` is its only user. See "Email verification"
+  below for why the check is duplicated at login.
 - `@Roles(StaffRole.MANAGER, StaffRole.OWNER)` on top of that restricts a
   route to specific roles (`RolesGuard`, also global) — the hardcoded
   per-role check described in "Role Enforcement (MVP)", not a dynamic
   permission engine.
+- The three run in that order (`AppModule`, after `ThrottlerGuard`):
+  authenticated, then verified, then authorized. Verification before
+  roles is deliberate — an unconfirmed account should be told to check
+  its inbox, not that its role is insufficient.
 - MVP is a single JWT access token (`JWT_EXPIRES_IN`, default 12h — a
   staff shift) with no refresh-token flow; kept deliberately simple. The
   JWT payload carries `sub` (user id), `restaurantId`, and `role` — the
@@ -370,9 +450,207 @@ Model" in `PROJECT_REQUIREMENTS.md`.
   (`JwtStrategy.validate`), not just that the token's signature is valid —
   so a deleted/deactivated staff account loses access immediately rather
   than waiting for its token to expire.
-- There's no self-service signup. `npm run prisma:seed` bootstraps the
-  first accounts for local development (see step 5 above); a real
-  "Manager creates an employee" endpoint is a later feature slice.
+- `POST /api/v1/auth/register` — `{ restaurantName, currency?, name, email,
+  password }` → `202` `{ email, verificationRequired: true }`.
+  Self-service signup: creates the restaurant **and** its first `OWNER`
+  in one transaction (a half-applied signup would leave either an Owner
+  who can't manage anything or a restaurant nobody can reach). The new
+  Owner is **unverified and holds no session** — see "Email verification"
+  below.
+  - **A duplicate email is not an error.** The response is byte-identical
+    to a fresh signup, because this is the one write a stranger can
+    reach and a `409` would make it a user-enumeration oracle. The
+    address is mailed either way — the verification link for a new
+    account, a "you already have one" notice (carrying no token) for an
+    existing one — so that delivery isn't the tell either. Only whoever
+    can read that inbox learns which case it was.
+  - Throttled far tighter than login (5/hour per IP): it's
+    unauthenticated, it writes rows, and it burns a bcrypt round per
+    call. The hash is computed before the insert is attempted so both
+    branches cost the same, keeping response *timing* uninformative too.
+  - `npm run prisma:seed` still bootstraps accounts for local
+    development (see step 5 above); seeded users are pre-verified,
+    without which nobody could log into the demo data.
+- Every account after that comes from **Staff Accounts** below — the
+  restaurant's own employee management.
+
+### Email verification & password reset
+
+Both flows are single-use, expiring links mailed by `MailModule` (Resend
+— see "Transactional Email" below). The raw token exists only in the
+email; `auth_tokens` stores nothing but its SHA-256 digest, so a database
+dump yields nothing presentable back to the API.
+
+| Endpoint | Auth | Notes |
+|---|---|---|
+| `POST /api/v1/auth/verify-email` | Public | `{ token }` → the updated `SafeUser`. Redeems the sign-up email's link. Public because the browser that opens the email frequently isn't the one holding a session. Throttled 10/min. |
+| `POST /api/v1/auth/resend-verification` | Public | `{ email }` → **always** `202`, whether the address has no account, has an unverified one, or is already verified. Public by necessity: an unverified account has no session to authenticate with, which is the state it's trying to escape. Carries forgot-password's defences for the same reasons — throttled 3/hour. |
+| `POST /api/v1/auth/forgot-password` | Public | `{ email }` → **always** `202`, whether or not the address has an account. Never `404`: the status code is part of the non-disclosure. Throttled 3/hour — it makes us send mail to an address the caller picked. |
+| `POST /api/v1/auth/reset-password` | Public | `{ token, password }` → `{ accessToken, user }`. Signs the account straight in; someone who just proved they hold the mailbox shouldn't retype the password they set two seconds ago. Also marks the address verified — clicking an emailed link is the same proof verification asks for. Throttled 10/min. |
+
+- Verification links last **24 hours**, reset links **1 hour** and one
+  use. Issuing a new link of either type retires the account's
+  outstanding ones, so a stale email can't outlive the reissue.
+- An unverified address blocks **everything**. Verification is a hard
+  gate on self-service sign-up, enforced in two independent places:
+  `AuthService.login` mints no JWT for an unverified account (403,
+  `error: "EmailNotVerified"`), and the global `EmailVerifiedGuard`
+  refuses any token that reaches a protected route anyway. Only
+  `GET /auth/me` opts out, via `@AllowUnverified()`, so a stuck client
+  can read back *why* it's stuck.
+- **Staff accounts created by an Owner are verified on creation** and
+  skip the gate entirely. The gate exists to stop a stranger conjuring a
+  tenant out of an address they don't own; an authenticated Owner
+  vouching for an employee is not that. It also avoids stranding the
+  single Manager / Kitchen Staff logins, which are frequently pointed at
+  a shared or placeholder mailbox and whose password the Owner sets by
+  hand — no email is ever sent to them, so a gate would leave them dead
+  on arrival.
+- Deliverability is the standing risk this design accepts. An operator
+  with no `RESEND_API_KEY` or an unverified sending domain will lock new
+  restaurants out on their first day — which is why the no-key fallback
+  logs the link verbatim (see "Transactional Email") and why
+  resend-verification is public and cheap to reach.
+- Changing a password stamps `User.passwordChangedAt`, and
+  `JwtStrategy.validate` refuses any token issued before it. Without
+  that, a reset would evict nobody: whoever was signed in with the old
+  password — usually the exact person the reset is aimed at — would carry
+  on for the remaining 12 hours of their token.
+
+---
+
+## Transactional Email
+
+`MailModule` wraps [Resend](https://resend.com). Two rules govern it:
+
+- **Sending never throws.** Every method resolves to a `boolean`. Signing
+  up must not fail because a provider had a bad minute, and
+  forgot-password must answer identically for a known and an unknown
+  address — which only holds if a send failure is silent too.
+- **No API key is a supported configuration.** Without `RESEND_API_KEY`,
+  every message is logged instead — link included — so verification and
+  password reset are fully testable in local dev with no Resend account,
+  and a revoked production key degrades to "links must be read out of the
+  logs" rather than to a broken signup form.
+
+```
+RESEND_API_KEY=       # unset in dev; messages are logged with their links
+MAIL_FROM=Benna <onboarding@resend.dev>   # domain must be verified in Resend
+APP_URL=http://localhost:3001             # the FRONTEND origin — links open a page
+```
+
+Messages share one renderer (`templates/action-email.ts`): a short
+explanation and a single button, sent as both `text/html` and
+`text/plain`, with the button URL repeated as copyable text. Every
+interpolated value (a staff member's name) is HTML-escaped — the platform
+sends these in its own voice, so a name containing markup must not become
+markup.
+
+---
+
+## Image Uploads
+
+Logos, cover photos and menu-item pictures can be uploaded as files
+instead of pasted in as links — both work, and both end up as the same
+thing: a URL in `Restaurant.logoUrl` / `Restaurant.coverImageUrl` /
+`MenuItem.imageUrl`.
+
+`POST /api/v1/uploads/image` — `multipart/form-data`, one file under the
+field name `file`. Manager/Owner/Admin only (the same roles that may edit
+the menu and the profile; Kitchen Staff have no reason to be able to put
+a file on our origin). Returns `{ url, fileName, bytes }`.
+
+- **Accepted by content, not by claim.** PNG, JPEG and WebP, detected
+  from the file's leading bytes. The `Content-Type` header is
+  client-controlled and says nothing about what's in the buffer — a
+  script uploaded as `photo.png` is rejected on its bytes.
+- **Filenames are generated** (`<uuid>.<ext>`), never derived from the
+  client's — that string is the usual way a path traversal or a double
+  extension gets in.
+- 5 MB limit (`UPLOAD_MAX_BYTES`), held in memory while the signature is
+  checked, so a rejected file is never written anywhere.
+- Throttled to 30/minute per IP.
+
+Files are written to `UPLOAD_DIR` (default `./uploads`, gitignored,
+created on first write) and served at `/uploads/<file>` — **outside** the
+versioned API prefix on purpose: these URLs are stored in the database,
+and a stored URL must not break the day the API moves to `/v2`.
+
+`helmet`'s `crossOriginResourcePolicy` is relaxed to `cross-origin` in
+`main.ts` so the frontend (a different port/host) can render these in an
+`<img>`; JSON routes are still governed by CORS.
+
+Returned URLs echo the host the upload came from, so localhost and a LAN
+IP both work in dev. Set `PUBLIC_BASE_URL` in production to pin them to
+the public origin. Note that image URL fields validate with `@IsImageUrl()`
+rather than a bare `@IsUrl()` — the default rejects `http://localhost:...`
+for having no TLD, which would make uploading a logo work and then saving
+it fail.
+
+**This is local-disk storage**, which is the right size of solution for a
+single instance and nothing more: it does not survive a container rebuild,
+and two instances would each see only their own uploads. Moving to
+S3/R2/GCS means reimplementing one method — `UploadsService.store()`.
+
+---
+
+## Staff Accounts
+
+Employee management for a single restaurant's hall staff — the "Manage
+employees" permission in `PROJECT_REQUIREMENTS.md`. Nested under the
+owning restaurant like Tables: `/api/v1/restaurants/:restaurantId/staff`.
+
+Only `MANAGER` and `KITCHEN_STAFF` accounts are reachable here. Owners
+come from registration and System Admins are provisioned out-of-band, so
+neither can be created *or deleted* through this route — otherwise "add an
+employee" would double as a privilege-escalation path.
+
+| Endpoint | Roles | Notes |
+|---|---|---|
+| `GET .../staff` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | Lists the restaurant's staff as `SafeUser`s (never `passwordHash`). Kitchen Staff have no access at all — they can't enumerate colleagues. |
+| `POST .../staff` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `{ email, password, name, role }`, `role` limited to `MANAGER`/`KITCHEN_STAFF` by the DTO's allow-list (anything else → `400`). A `MANAGER` may only create `KITCHEN_STAFF` (→ `403`), so the role can't self-propagate. Duplicate email → `409`. |
+| `DELETE .../staff/:id` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | Same role authority as create, checked against the target's *stored* role. Deleting your own account → `400`. A staff id from another restaurant is a `404`, indistinguishable from a missing one. |
+
+`SYSTEM_ADMIN` is exempt from `assertTenantAccess` as everywhere else, so
+it can administer any restaurant's staff — that's what makes this page
+usable from the admin account, which has no `restaurantId` of its own.
+
+### Owner access to staff accounts
+
+Three more routes on the same path, served by `StaffCredentialsController`
+in `AuthModule` rather than by `UsersController` — everything they do
+needs `AuthService`, and `AuthModule` already imports `UsersModule`, so
+the other arrangement would make the two modules circular.
+
+| Endpoint | Roles | Notes |
+|---|---|---|
+| `POST .../staff/:id/password-reset-email` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `202` → `{ email, emailed }`. Mails the employee a reset link naming the Owner who sent it, so they can tell it from an attacker's. `emailed: false` means the link exists but wasn't posted (no API key, or the provider refused) — safe to disclose here, unlike on the public route, because the caller is already looking at the account. Throttled 20/hour. |
+| `PATCH .../staff/:id/password` | `MANAGER`, `OWNER`, `SYSTEM_ADMIN` | `{ password }` → the updated `SafeUser`. Sets it outright — the in-person case, and the only option when the address on the account is wrong or mistyped. Signs out whoever held the old password, and retires any reset link already in an inbox. |
+| `POST .../staff/:id/impersonate` | `OWNER`, `SYSTEM_ADMIN` | `200` → `{ accessToken, user }`. "Sign in as": a token for that account without its password. Manager and Kitchen Staff are single shared logins an Owner may not have the password to; this is how they see what those roles see. |
+
+Who may act on whom is `UsersService.assertCanManageRole` — the same rule
+that governs creating and deleting these accounts. Owners reach Managers,
+Servers and Kitchen Staff; Managers reach only the floor roles; **nobody**
+reaches an `OWNER` or `SYSTEM_ADMIN` row this way, so an Owner who has
+lost their own password uses the public forgot-password route like anyone
+else. A staff id from another restaurant is a `404`.
+
+Impersonation specifics:
+
+- The token carries the **target's** role, so it grants the target's
+  permissions and no more — an Owner impersonating a Server genuinely
+  loses the Owner-only pages for its duration.
+- It expires in **1 hour**, not the 12-hour shift default. An Owner opens
+  one to look, not to work a service in it.
+- The actor's id rides along as an `act` claim (RFC 8693's name for
+  exactly this), surfaced as `impersonatedBy` on `GET /auth/me`. The
+  dashboard keeps a banner on screen the whole time, and
+  `AuthService.impersonate` refuses to chain — an already-borrowed
+  session can't borrow again, which would make `act` a lie about who is
+  really acting.
+- Impersonation is deliberately **not** available to `MANAGER`: a Manager
+  may restore a Server's access, but being seen to act as a named
+  employee is a different power from resetting their password.
 
 ---
 
@@ -390,6 +668,61 @@ than 403 on a mismatch — see Multi-Tenancy Note below).
 | `GET /api/v1/restaurants/:id` | any authenticated staff | Own restaurant only, unless `SYSTEM_ADMIN`. |
 | `PATCH /api/v1/restaurants/:id` | `SYSTEM_ADMIN`, `OWNER` | Own restaurant only for `OWNER`. Manager's permission list in `PROJECT_REQUIREMENTS.md` doesn't include editing restaurant-level settings. |
 | `DELETE /api/v1/restaurants/:id` | `SYSTEM_ADMIN` | Hard delete; cascades to the restaurant's tables/users (`onDelete: Cascade` in the schema). No confirmation step at the API layer — a future admin UI should add one. |
+
+| `PATCH /api/v1/restaurants/:id/delivery` | `MANAGER`, `SYSTEM_ADMIN`, `OWNER` | `{ deliveryEnabled }` and nothing else. Its own route because of who may call it: whether the restaurant is taking delivery orders right now is a shift-level call a Manager has to be able to make, and widening `PATCH /restaurants/:id` to Managers would hand them the currency and theme colour with it. |
+
+`deliveryEnabled` (default `false`) is the restaurant's own answer to what
+its public listing is for: `true` advertises delivery to browsers, opts it
+into the `?delivery=true` filter on `GET /discover/restaurants`, and is
+what makes the delivery-order endpoint below work at all; `false` lists it
+as showcase-only — menu, photos and ratings browsable, no delivery
+promised. Never inferred from anything else, and never reset by re-running
+the seed.
+
+---
+
+## Delivery Orders
+
+`POST /api/v1/discover/restaurants/:restaurantId/delivery-orders` —
+`@Public()`, no token, no session cookie, no QR scan. A visitor who liked
+what they saw on the public listing orders without walking in.
+
+```jsonc
+{
+  "items": [{ "menuItemId": "…", "quantity": 2, "notes": "no onions" }],
+  "customerName": "…",
+  "customerPhone": "…",
+  "deliveryAddress": "…"
+}
+```
+
+- **Only ids and quantities are trusted.** Names and prices are read from
+  the menu server-side at creation, the same price-snapshotting discipline
+  as the dine-in path — a price in the request body has nothing to attach
+  to, and `forbidNonWhitelisted` 400s it outright.
+- **`deliveryEnabled` is re-checked server-side** (409 if off). A
+  restaurant that never opted in must not be orderable just because
+  someone kept the URL.
+- **Items must be available, non-deleted, and on that restaurant's menu.**
+  All three are one query, and the 409 says only that something isn't
+  orderable — whether a given UUID exists on some other restaurant's menu
+  isn't a stranger's business.
+- **Repeated items are merged** into one line before creation, so the same
+  dish added twice prints as one kitchen ticket, not two.
+- Throttled to 10/minute per IP, the same budget as the dine-in order
+  endpoint (see the controller for why not tighter).
+
+The resulting `Order` has `type: DELIVERY`, a null `tableId` and a null
+`customerSessionId` — there was no table and no scan — and carries
+`customerName`/`customerPhone`/`deliveryAddress` instead. It lands in the
+kitchen queue and on the orders board through the same realtime event as
+any other order, and moves through the same status transitions;
+`syncTableOccupancy` is skipped, since there is no table to mark occupied.
+
+**There is deliberately no public GET.** The row holds a customer's name,
+phone and home address, and a bare UUID in a URL is not an authentication
+mechanism worth putting those behind. Reading a delivery order back
+requires a staff token like any other order.
 
 ---
 
@@ -760,6 +1093,10 @@ plan. So far:
       revenue, orders count, average order value, best/worst sellers,
       all Decimal-safe and DB-side aggregated — **Phase 4 complete, all
       four MVP phases done**
+- ✅ Transactional email (`src/mail/`, Resend) — mandatory email
+      verification at sign-up (a new account is locked out until the link
+      is clicked), forgot/reset password, and an Owner's access to their
+      own staff accounts: mail a reset link, set a password, "sign in as"
 - ⬜ Phase 5: Payments, Subscription, Deployment
 
 See `PROJECT_REQUIREMENTS.md` for the full phased roadmap.

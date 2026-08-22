@@ -32,19 +32,40 @@ function buildSocket(cookieHeader?: string): {
 
 describe('RealtimeGateway', () => {
   describe('kitchen:subscribe', () => {
-    it('joins the kitchen room for a valid staff token matching the requested restaurant', () => {
-      const gateway = new RealtimeGateway(
+    /**
+     * `staffRow` is what the DB says about the account behind the token —
+     * null for one that has been deleted. The gateway re-reads it on
+     * every subscribe, so the fixture has to supply it even for the
+     * cases that never get that far.
+     */
+    function buildGateway(
+      staffRow: {
+        restaurantId: string | null;
+        passwordChangedAt: Date | null;
+      } | null = { restaurantId: 'restaurant-1', passwordChangedAt: null },
+    ) {
+      const prisma = {
+        user: {
+          findUnique: jest.fn().mockResolvedValue(staffRow),
+        },
+      } as unknown as PrismaService;
+
+      return new RealtimeGateway(
         buildConfigService(),
         {} as CustomerSessionService,
-        {} as PrismaService,
+        prisma,
       );
+    }
+
+    it('joins the kitchen room for a valid staff token matching the requested restaurant', async () => {
+      const gateway = buildGateway();
       const token = jwt.sign(
         { sub: 'user-1', restaurantId: 'restaurant-1', role: 'MANAGER' },
         JWT_SECRET,
       );
       const { socket, emit, join } = buildSocket();
 
-      gateway.handleKitchenSubscribe(socket, {
+      await gateway.handleKitchenSubscribe(socket, {
         restaurantId: 'restaurant-1',
         token,
       });
@@ -55,15 +76,11 @@ describe('RealtimeGateway', () => {
       });
     });
 
-    it('rejects an invalid/malformed token', () => {
-      const gateway = new RealtimeGateway(
-        buildConfigService(),
-        {} as CustomerSessionService,
-        {} as PrismaService,
-      );
+    it('rejects an invalid/malformed token', async () => {
+      const gateway = buildGateway();
       const { socket, emit, join } = buildSocket();
 
-      gateway.handleKitchenSubscribe(socket, {
+      await gateway.handleKitchenSubscribe(socket, {
         restaurantId: 'restaurant-1',
         token: 'not-a-real-jwt',
       });
@@ -76,20 +93,76 @@ describe('RealtimeGateway', () => {
       expect(typeof payload.message).toBe('string');
     });
 
-    it('rejects a valid token for a different restaurant, identically to an invalid one', () => {
-      const gateway = new RealtimeGateway(
-        buildConfigService(),
-        {} as CustomerSessionService,
-        {} as PrismaService,
-      );
+    it('rejects a valid token for a different restaurant, identically to an invalid one', async () => {
+      const gateway = buildGateway();
       const token = jwt.sign(
         { sub: 'user-1', restaurantId: 'restaurant-A', role: 'MANAGER' },
         JWT_SECRET,
       );
       const { socket, emit, join } = buildSocket();
 
-      gateway.handleKitchenSubscribe(socket, {
+      await gateway.handleKitchenSubscribe(socket, {
         restaurantId: 'restaurant-B',
+        token,
+      });
+
+      expect(join).not.toHaveBeenCalled();
+      expect(emit).toHaveBeenCalledWith('error', expect.any(Object));
+    });
+
+    // The three ways a still-unexpired token stops being good, each of
+    // which the REST path already refuses in JwtStrategy.validate.
+    it('rejects a token whose staff account no longer exists', async () => {
+      const gateway = buildGateway(null);
+      const token = jwt.sign(
+        { sub: 'deleted-user', restaurantId: 'restaurant-1', role: 'SERVER' },
+        JWT_SECRET,
+      );
+      const { socket, emit, join } = buildSocket();
+
+      await gateway.handleKitchenSubscribe(socket, {
+        restaurantId: 'restaurant-1',
+        token,
+      });
+
+      expect(join).not.toHaveBeenCalled();
+      expect(emit).toHaveBeenCalledWith('error', expect.any(Object));
+    });
+
+    it('rejects a token issued before the account password was changed', async () => {
+      const gateway = buildGateway({
+        restaurantId: 'restaurant-1',
+        // An hour after the token below was issued.
+        passwordChangedAt: new Date(Date.now() + 3_600_000),
+      });
+      const token = jwt.sign(
+        { sub: 'user-1', restaurantId: 'restaurant-1', role: 'MANAGER' },
+        JWT_SECRET,
+      );
+      const { socket, emit, join } = buildSocket();
+
+      await gateway.handleKitchenSubscribe(socket, {
+        restaurantId: 'restaurant-1',
+        token,
+      });
+
+      expect(join).not.toHaveBeenCalled();
+      expect(emit).toHaveBeenCalledWith('error', expect.any(Object));
+    });
+
+    it('rejects a token whose account has since moved to another restaurant', async () => {
+      const gateway = buildGateway({
+        restaurantId: 'restaurant-2',
+        passwordChangedAt: null,
+      });
+      const token = jwt.sign(
+        { sub: 'user-1', restaurantId: 'restaurant-1', role: 'MANAGER' },
+        JWT_SECRET,
+      );
+      const { socket, emit, join } = buildSocket();
+
+      await gateway.handleKitchenSubscribe(socket, {
+        restaurantId: 'restaurant-1',
         token,
       });
 
@@ -152,6 +225,7 @@ describe('RealtimeGateway', () => {
           sessionId: 'session-1',
           restaurantId: 'restaurant-1',
           tableId: 'table-1',
+          qrToken: 'qr-token-1',
         }),
         false,
       );
@@ -171,6 +245,7 @@ describe('RealtimeGateway', () => {
           sessionId: 'session-1',
           restaurantId: 'restaurant-1',
           tableId: 'table-1',
+          qrToken: 'qr-token-1',
         }),
         true,
       );

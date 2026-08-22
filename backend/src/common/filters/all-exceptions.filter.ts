@@ -7,6 +7,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
+import { logSafe } from '../utils/log-safe';
 
 interface ErrorResponseBody {
   statusCode: number;
@@ -74,14 +75,32 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const isServerError: boolean =
       statusCode >= Number(HttpStatus.INTERNAL_SERVER_ERROR);
 
+    // Who and from where, alongside what and when.
+    //
+    // These lines used to carry only method, path and status, which is
+    // enough to see that something failed and not enough to act on it:
+    // a burst of 401s, a staff account probing other tenants' ids and a
+    // rate-limited scraper all looked the same, and none of them named a
+    // caller or an address. `request.ip` honours TRUST_PROXY, so behind
+    // a load balancer it identifies the client rather than the balancer.
+    //
+    // `request.user` is present on authenticated routes (JwtStrategy
+    // puts it there) and absent on public ones, which is itself the
+    // useful distinction: an anonymous 403 and one from a signed-in
+    // Manager are different events.
+    const actor = (request as Request & { user?: { id?: string } }).user;
+    const context =
+      `${request.method} ${request.url} -> ${statusCode} ` +
+      `ip=${logSafe(request.ip)} actor=${actor?.id ?? 'anonymous'}`;
+
     if (isServerError) {
       // Full detail goes to server logs only.
       this.logger.error(
-        `${request.method} ${request.url} -> ${statusCode}`,
+        context,
         exception instanceof Error ? exception.stack : String(exception),
       );
     } else {
-      this.logger.warn(`${request.method} ${request.url} -> ${statusCode}`);
+      this.logger.warn(context);
     }
 
     response.status(statusCode).json(body);

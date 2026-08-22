@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { CustomerSessionService } from '../customer-session/customer-session.service';
 import { PrismaService } from '../database';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { QrService } from './qr.service';
 
 function buildTableWithRestaurant() {
@@ -27,14 +28,23 @@ function buildService(
 ) {
   const prisma = { table: { findUnique: jest.fn().mockResolvedValue(table) } };
   const customerSession = { sign: jest.fn().mockReturnValue('signed-token') };
+  // Entitled by default: these tests are about resolving a QR token, not
+  // about billing. The "expired restaurant refuses the scan" case is
+  // covered end-to-end in test/subscriptions-access.e2e-spec.ts, where a
+  // real subscription row makes the assertion meaningful.
+  const subscriptions = {
+    assertServable: jest.fn().mockResolvedValue(undefined),
+  };
 
   return {
     service: new QrService(
       prisma as unknown as PrismaService,
       customerSession as unknown as CustomerSessionService,
+      subscriptions as unknown as SubscriptionsService,
     ),
     prisma,
     customerSession,
+    subscriptions,
   };
 }
 

@@ -1,9 +1,9 @@
 import { INestApplication } from '@nestjs/common';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient, StaffRole } from '@prisma/client';
+import { StaffRole } from '@prisma/client';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { CUSTOMER_SESSION_COOKIE_NAME } from '../src/customer-session/customer-session.service';
+import { createTestPrismaClient } from './utils/prisma-client';
 import { createTestApp } from './utils/test-app';
 import {
   FixtureUser,
@@ -37,9 +37,7 @@ function cookiePair(response: request.Response, name: string): string {
  */
 describe('Orders (e2e)', () => {
   let app: INestApplication<App>;
-  const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
-  });
+  const prisma = createTestPrismaClient();
   let tenantA: TenantFixture;
   let tenantB: TenantFixture;
   let kitchenA: FixtureUser;
@@ -288,6 +286,140 @@ describe('Orders (e2e)', () => {
         .send({ status: 'CANCELLED' });
 
       expect(response.status).toBe(409);
+    });
+  });
+
+  /**
+   * The double-serve guard, against a real database.
+   *
+   * Unit tests can only assert that `status` is in the WHERE clause; they
+   * can't prove Postgres actually arbitrates. These do — two server
+   * accounts, one Ready order, and the food must go out exactly once.
+   */
+  describe('two servers, one order', () => {
+    let serverOne: FixtureUser;
+    let serverTwo: FixtureUser;
+    let serverOneToken: string;
+    let serverTwoToken: string;
+
+    async function seedReadyOrder(): Promise<string> {
+      const order = await prisma.order.create({
+        data: {
+          restaurantId: tenantA.restaurant.id,
+          tableId: tenantA.table.id,
+          customerSessionId: 'race-session',
+          status: 'READY',
+          total: '10.00',
+          items: {
+            create: [
+              { menuItemId, name: 'Pizza', price: '10.00', quantity: 1 },
+            ],
+          },
+        },
+      });
+      return order.id;
+    }
+
+    function markServed(orderId: string, token: string) {
+      return request(app.getHttpServer())
+        .patch(
+          `/api/v1/restaurants/${tenantA.restaurant.id}/orders/${orderId}/status`,
+        )
+        .set('Authorization', `Bearer ${token}`)
+        .send({ status: 'SERVED' });
+    }
+
+    beforeAll(async () => {
+      serverOne = await seedAdditionalUser(
+        prisma,
+        tenantA.restaurant.id,
+        'OrdS1',
+        StaffRole.SERVER,
+      );
+      serverTwo = await seedAdditionalUser(
+        prisma,
+        tenantA.restaurant.id,
+        'OrdS2',
+        StaffRole.SERVER,
+      );
+      serverOneToken = await login(serverOne.email, serverOne.password);
+      serverTwoToken = await login(serverTwo.email, serverTwo.password);
+    });
+
+    it('records who served the order', async () => {
+      const orderId = await seedReadyOrder();
+
+      const response = await markServed(orderId, serverOneToken);
+
+      expect(response.status).toBe(200);
+      const stored = await prisma.order.findUniqueOrThrow({
+        where: { id: orderId },
+      });
+      expect(stored.servedById).toBe(serverOne.id);
+      expect(stored.servedAt).toBeInstanceOf(Date);
+    });
+
+    it('refuses the second server, naming who already took it out', async () => {
+      const orderId = await seedReadyOrder();
+
+      const first = await markServed(orderId, serverOneToken);
+      const second = await markServed(orderId, serverTwoToken);
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(409);
+      expect((second.body as { message: string }).message).toMatch(
+        /already served by/,
+      );
+
+      // The attribution belongs to whoever actually won.
+      const stored = await prisma.order.findUniqueOrThrow({
+        where: { id: orderId },
+      });
+      expect(stored.servedById).toBe(serverOne.id);
+    });
+
+    it('lets exactly one of two simultaneous requests through', async () => {
+      const orderId = await seedReadyOrder();
+
+      // Genuinely concurrent, not sequential: both requests are in flight
+      // before either commits, which is the case a read-then-update would
+      // let through twice.
+      const responses = await Promise.all([
+        markServed(orderId, serverOneToken),
+        markServed(orderId, serverTwoToken),
+      ]);
+
+      const statuses = responses.map((response) => response.status).sort();
+      expect(statuses).toEqual([200, 409]);
+
+      const stored = await prisma.order.findUniqueOrThrow({
+        where: { id: orderId },
+      });
+      expect(stored.status).toBe('SERVED');
+      // Whoever lost must not have overwritten the winner's name.
+      expect([serverOne.id, serverTwo.id]).toContain(stored.servedById);
+    });
+
+    it('forbids a Server from cancelling, but lets them settle up', async () => {
+      const orderId = await seedReadyOrder();
+
+      const cancelled = await request(app.getHttpServer())
+        .patch(
+          `/api/v1/restaurants/${tenantA.restaurant.id}/orders/${orderId}/status`,
+        )
+        .set('Authorization', `Bearer ${serverOneToken}`)
+        .send({ status: 'CANCELLED' });
+      expect(cancelled.status).toBe(409);
+
+      await markServed(orderId, serverOneToken);
+
+      const paid = await request(app.getHttpServer())
+        .patch(
+          `/api/v1/restaurants/${tenantA.restaurant.id}/orders/${orderId}/status`,
+        )
+        .set('Authorization', `Bearer ${serverOneToken}`)
+        .send({ status: 'PAID' });
+      expect(paid.status).toBe(200);
     });
   });
 });

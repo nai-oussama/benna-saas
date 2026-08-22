@@ -1,6 +1,8 @@
+"use client";
+
 import { Badge } from "@/components/ui/badge";
-import { formatOrderStatus } from "@/lib/format";
 import type { OrderStatus } from "@/lib/api/types";
+import { useOptionalT } from "@/lib/i18n/i18n-provider";
 import { cn } from "@/lib/utils";
 
 /**
@@ -31,9 +33,14 @@ const STATUS_STYLES: Record<OrderStatus, string> = {
 };
 
 export function OrderStatusBadge({ status }: { status: OrderStatus }) {
+  // Optional rather than required: this badge is also rendered by the
+  // staff dashboard, which is English-only and has no I18nProvider above
+  // it. It falls back to English there instead of throwing.
+  const t = useOptionalT();
+
   return (
     <Badge className={cn("border-transparent", STATUS_STYLES[status])}>
-      {formatOrderStatus(status)}
+      {t.orderStatus[status]}
     </Badge>
   );
 }

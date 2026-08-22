@@ -6,10 +6,45 @@ import { AppConfig } from '../config/configuration';
 
 export const CUSTOMER_SESSION_COOKIE_NAME = 'customer_session';
 
+/** The only algorithm this service signs or accepts. See verify(). */
+const SIGNING_ALGORITHM = 'HS256' as const;
+
 export interface CustomerSessionPayload {
   sessionId: string;
   restaurantId: string;
   tableId: string;
+  /**
+   * The table's QR token *as it was when this session was opened*.
+   *
+   * Carried so that regenerating a table's code actually ends the
+   * sessions it produced. Without it the session named only a tableId,
+   * which does not change when the token rotates — so the one remedy
+   * staff have for a leaked or photographed QR code ("regenerate")
+   * stopped new scans while leaving every session already opened with
+   * the old code ordering to that table for the rest of its lifetime.
+   * See TablesService.regenerateQrToken and OrdersService.createFromCart.
+   */
+  qrToken: string;
+}
+
+/**
+ * Every field a caller will hand to a database filter must actually be
+ * present and a non-empty string — see verify() for what an absent one
+ * would do.
+ */
+function isCustomerSessionPayload(
+  value: unknown,
+): value is CustomerSessionPayload {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+
+  const candidate = value as Record<string, unknown>;
+
+  return (['sessionId', 'restaurantId', 'tableId', 'qrToken'] as const).every(
+    (field) =>
+      typeof candidate[field] === 'string' && candidate[field].length > 0,
+  );
 }
 
 /**
@@ -43,11 +78,42 @@ export class CustomerSessionService {
   }
 
   sign(payload: CustomerSessionPayload): string {
-    return jwt.sign(payload, this.secret, { expiresIn: this.ttlSeconds });
+    return jwt.sign(payload, this.secret, {
+      algorithm: SIGNING_ALGORITHM,
+      expiresIn: this.ttlSeconds,
+    });
   }
 
+  /**
+   * Verifies signature *and* shape.
+   *
+   * The algorithm is pinned rather than left to jsonwebtoken's defaults.
+   * Those defaults are safe today — a string key restricts verification
+   * to HMAC, so neither `alg: none` nor an RS256/HS256 confusion is
+   * accepted — but that safety is a property of the library version, and
+   * naming the one algorithm we ever sign with costs nothing.
+   *
+   * The shape check replaces a bare `as CustomerSessionPayload`, which
+   * asserted rather than verified. Every field here is used as a
+   * database filter downstream, and Prisma treats `undefined` as *no
+   * filter*: a token that verified but carried no `sessionId` would turn
+   * `findMany({ where: { customerSessionId: session.sessionId } })` —
+   * "my cart", "my orders" — into a query returning every row in the
+   * table. Nothing signs such a token today (QrService is the only
+   * issuer), so this closes a latent hazard rather than a live hole; it
+   * is the difference between "no current caller does that" and "no
+   * caller can".
+   */
   verify(token: string): CustomerSessionPayload {
-    return jwt.verify(token, this.secret) as CustomerSessionPayload;
+    const decoded = jwt.verify(token, this.secret, {
+      algorithms: [SIGNING_ALGORITHM],
+    });
+
+    if (!isCustomerSessionPayload(decoded)) {
+      throw new jwt.JsonWebTokenError('Malformed customer session payload');
+    }
+
+    return decoded;
   }
 
   get cookieName(): string {

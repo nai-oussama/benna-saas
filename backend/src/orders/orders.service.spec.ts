@@ -7,12 +7,14 @@ import {
 import {
   Order,
   OrderStatus,
+  OrderType,
   Prisma,
   StaffRole,
   TableStatus,
 } from '@prisma/client';
 import { PrismaService } from '../database';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { SafeUser } from '../users/safe-user';
 import { OrdersService } from './orders.service';
 
@@ -27,6 +29,7 @@ function buildUser(overrides: Partial<SafeUser> = {}): SafeUser {
     email: 'staff@example.test',
     name: 'Staff',
     role: StaffRole.MANAGER,
+    emailVerifiedAt: null,
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
     ...overrides,
@@ -39,8 +42,14 @@ function buildOrder(overrides: Partial<Order> = {}): Order {
     restaurantId: RESTAURANT_ID,
     tableId: TABLE_ID,
     customerSessionId: SESSION_ID,
+    type: OrderType.DINE_IN,
+    customerName: null,
+    customerPhone: null,
+    deliveryAddress: null,
     status: OrderStatus.PENDING,
     total: new Prisma.Decimal('17.00'),
+    servedById: null,
+    servedAt: null,
     createdAt: new Date('2026-01-01'),
     updatedAt: new Date('2026-01-01'),
     ...overrides,
@@ -76,7 +85,17 @@ function buildCartItem(overrides: Record<string, unknown> = {}) {
 
 function buildPrismaMock() {
   const tx = {
-    order: { create: jest.fn(), count: jest.fn(), update: jest.fn() },
+    order: {
+      create: jest.fn(),
+      count: jest.fn(),
+      // Status changes go through a conditional updateMany (compare-and-set
+      // on the current status), not a bare update by id — see
+      // OrdersService.updateStatus. count: 1 is "we won the race"; tests
+      // that exercise a lost race override it with 0.
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findUniqueOrThrow: jest.fn(),
+      findFirst: jest.fn(),
+    },
     cartItem: { deleteMany: jest.fn() },
     table: { update: jest.fn() },
   };
@@ -86,7 +105,16 @@ function buildPrismaMock() {
     order: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
+      create: jest.fn(),
     },
+    restaurant: { findUnique: jest.fn() },
+    menuItem: { findMany: jest.fn() },
+    // createFromCart re-reads the table to confirm the session's QR
+    // token is still the current one (see assertSessionMatchesTable).
+    // Defaults to "still valid" so the cases below stay about carts and
+    // totals; the rotation path has its own e2e coverage in
+    // qr-session-rotation.e2e-spec.ts.
+    table: { findFirst: jest.fn().mockResolvedValue({ id: 'table-1' }) },
     $transaction: jest.fn((callback: (txArg: typeof tx) => unknown) =>
       callback(tx),
     ),
@@ -96,6 +124,23 @@ function buildPrismaMock() {
   return prisma;
 }
 
+function buildMenuItem(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'menu-item-1',
+    restaurantId: RESTAURANT_ID,
+    categoryId: 'category-1',
+    name: 'Burger',
+    description: null,
+    price: new Prisma.Decimal('8.50'),
+    imageUrl: null,
+    available: true,
+    deletedAt: null,
+    createdAt: new Date('2026-01-01'),
+    updatedAt: new Date('2026-01-01'),
+    ...overrides,
+  };
+}
+
 function buildGatewayMock() {
   return {
     emitOrderCreated: jest.fn(),
@@ -103,11 +148,23 @@ function buildGatewayMock() {
   };
 }
 
+/**
+ * Entitled by default. These tests are about how an order is built, not
+ * about billing, and every one of them would otherwise have to know that
+ * order creation now asks whether the restaurant has paid. The refusal
+ * path is asserted where it can be asserted honestly — against a real
+ * expired subscription in test/subscriptions-access.e2e-spec.ts.
+ */
+function buildSubscriptionsMock() {
+  return { assertServable: jest.fn().mockResolvedValue(undefined) };
+}
+
 describe('OrdersService', () => {
   const session = {
     sessionId: SESSION_ID,
     restaurantId: RESTAURANT_ID,
     tableId: TABLE_ID,
+    qrToken: 'qr-token-1',
   };
 
   describe('createFromCart', () => {
@@ -118,6 +175,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         gateway as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await expect(service.createFromCart(session)).rejects.toThrow(
@@ -137,6 +195,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         gateway as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await expect(service.createFromCart(session)).rejects.toThrow(
@@ -158,6 +217,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         gateway as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       const result = await service.createFromCart(session);
@@ -207,6 +267,190 @@ describe('OrdersService', () => {
     });
   });
 
+  describe('createDeliveryOrder', () => {
+    const deliveryDetails = {
+      customerName: '  Yasmine  ',
+      customerPhone: ' +213 555 01 02 03 ',
+      deliveryAddress: ' 12 Rue Didouche Mourad ',
+    };
+
+    function buildDeliveryService(prisma: ReturnType<typeof buildPrismaMock>) {
+      const gateway = buildGatewayMock();
+      const service = new OrdersService(
+        prisma as unknown as PrismaService,
+        gateway as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
+      );
+      return { service, gateway };
+    }
+
+    it('refuses a restaurant that has not switched delivery on', async () => {
+      const prisma = buildPrismaMock();
+      prisma.restaurant.findUnique.mockResolvedValue({
+        id: RESTAURANT_ID,
+        deliveryEnabled: false,
+      });
+      const { service } = buildDeliveryService(prisma);
+
+      await expect(
+        service.createDeliveryOrder(RESTAURANT_ID, {
+          items: [{ menuItemId: 'menu-item-1', quantity: 1 }],
+          ...deliveryDetails,
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.order.create).not.toHaveBeenCalled();
+    });
+
+    it('404s for a restaurant that does not exist', async () => {
+      const prisma = buildPrismaMock();
+      prisma.restaurant.findUnique.mockResolvedValue(null);
+      const { service } = buildDeliveryService(prisma);
+
+      await expect(
+        service.createDeliveryOrder(RESTAURANT_ID, {
+          items: [{ menuItemId: 'menu-item-1', quantity: 1 }],
+          ...deliveryDetails,
+        }),
+      ).rejects.toThrow(NotFoundException);
+    });
+
+    it('rejects the order when any item is unavailable or from another menu', async () => {
+      const prisma = buildPrismaMock();
+      prisma.restaurant.findUnique.mockResolvedValue({
+        id: RESTAURANT_ID,
+        deliveryEnabled: true,
+      });
+      // Two requested, one returned — the query filters unavailable,
+      // deleted and cross-restaurant items out identically.
+      prisma.menuItem.findMany.mockResolvedValue([buildMenuItem()]);
+      const { service } = buildDeliveryService(prisma);
+
+      await expect(
+        service.createDeliveryOrder(RESTAURANT_ID, {
+          items: [
+            { menuItemId: 'menu-item-1', quantity: 1 },
+            { menuItemId: 'menu-item-2', quantity: 1 },
+          ],
+          ...deliveryDetails,
+        }),
+      ).rejects.toThrow(ConflictException);
+      expect(prisma.order.create).not.toHaveBeenCalled();
+    });
+
+    it('only ever queries available, non-deleted items of that restaurant', async () => {
+      const prisma = buildPrismaMock();
+      prisma.restaurant.findUnique.mockResolvedValue({
+        id: RESTAURANT_ID,
+        deliveryEnabled: true,
+      });
+      prisma.menuItem.findMany.mockResolvedValue([buildMenuItem()]);
+      prisma.order.create.mockResolvedValue(buildOrder());
+      const { service } = buildDeliveryService(prisma);
+
+      await service.createDeliveryOrder(RESTAURANT_ID, {
+        items: [{ menuItemId: 'menu-item-1', quantity: 1 }],
+        ...deliveryDetails,
+      });
+
+      expect(prisma.menuItem.findMany).toHaveBeenCalledWith({
+        where: {
+          id: { in: ['menu-item-1'] },
+          restaurantId: RESTAURANT_ID,
+          available: true,
+          deletedAt: null,
+        },
+      });
+    });
+
+    it('prices the order from the menu, not from the request', async () => {
+      const prisma = buildPrismaMock();
+      prisma.restaurant.findUnique.mockResolvedValue({
+        id: RESTAURANT_ID,
+        deliveryEnabled: true,
+      });
+      prisma.menuItem.findMany.mockResolvedValue([
+        buildMenuItem({ id: 'menu-item-1', price: new Prisma.Decimal('8.50') }),
+        buildMenuItem({
+          id: 'menu-item-2',
+          name: 'Fries',
+          price: new Prisma.Decimal('3.00'),
+        }),
+      ]);
+      prisma.order.create.mockResolvedValue(buildOrder());
+      const { service, gateway } = buildDeliveryService(prisma);
+
+      await service.createDeliveryOrder(RESTAURANT_ID, {
+        items: [
+          { menuItemId: 'menu-item-1', quantity: 2 },
+          { menuItemId: 'menu-item-2', quantity: 1 },
+        ],
+        ...deliveryDetails,
+      });
+
+      const [args] = prisma.order.create.mock.calls[0] as [
+        Prisma.OrderCreateArgs,
+      ];
+      // 2 x 8.50 + 1 x 3.00 — no client-supplied figure anywhere.
+      expect((args.data.total as Prisma.Decimal).toString()).toBe('20');
+      expect(args.data.type).toBe(OrderType.DELIVERY);
+      expect(args.data.tableId).toBeNull();
+      expect(args.data.customerSessionId).toBeNull();
+      // Contact details are trimmed before they reach the kitchen ticket.
+      expect(args.data.customerName).toBe('Yasmine');
+      expect(args.data.customerPhone).toBe('+213 555 01 02 03');
+      expect(args.data.deliveryAddress).toBe('12 Rue Didouche Mourad');
+      expect(gateway.emitOrderCreated).toHaveBeenCalled();
+    });
+
+    it('merges a repeated item into one line rather than two tickets', async () => {
+      const prisma = buildPrismaMock();
+      prisma.restaurant.findUnique.mockResolvedValue({
+        id: RESTAURANT_ID,
+        deliveryEnabled: true,
+      });
+      prisma.menuItem.findMany.mockResolvedValue([buildMenuItem()]);
+      prisma.order.create.mockResolvedValue(buildOrder());
+      const { service } = buildDeliveryService(prisma);
+
+      await service.createDeliveryOrder(RESTAURANT_ID, {
+        items: [
+          { menuItemId: 'menu-item-1', quantity: 2 },
+          { menuItemId: 'menu-item-1', quantity: 3, notes: 'no onions' },
+        ],
+        ...deliveryDetails,
+      });
+
+      const [args] = prisma.order.create.mock.calls[0] as [
+        Prisma.OrderCreateArgs,
+      ];
+      const lines = (
+        args.data.items as { create: { quantity: number; notes: string }[] }
+      ).create;
+      expect(lines).toHaveLength(1);
+      expect(lines[0].quantity).toBe(5);
+      expect(lines[0].notes).toBe('no onions');
+      expect((args.data.total as Prisma.Decimal).toString()).toBe('42.5');
+    });
+
+    it('never touches table occupancy — a delivery order has no table', async () => {
+      const prisma = buildPrismaMock();
+      prisma.restaurant.findUnique.mockResolvedValue({
+        id: RESTAURANT_ID,
+        deliveryEnabled: true,
+      });
+      prisma.menuItem.findMany.mockResolvedValue([buildMenuItem()]);
+      prisma.order.create.mockResolvedValue(buildOrder());
+      const { service } = buildDeliveryService(prisma);
+
+      await service.createDeliveryOrder(RESTAURANT_ID, {
+        items: [{ menuItemId: 'menu-item-1', quantity: 1 }],
+        ...deliveryDetails,
+      });
+
+      expect(prisma.__tx.table.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('findAll', () => {
     it('filters by restaurant only when no status filter is given', async () => {
       const prisma = buildPrismaMock();
@@ -214,6 +458,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await service.findAll(RESTAURANT_ID);
@@ -231,6 +476,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await service.findAll(RESTAURANT_ID, [OrderStatus.PENDING]);
@@ -252,6 +498,7 @@ describe('OrdersService', () => {
     const service = new OrdersService(
       prisma as unknown as PrismaService,
       buildGatewayMock() as unknown as RealtimeGateway,
+      buildSubscriptionsMock() as unknown as SubscriptionsService,
     );
 
     await service.findKitchenQueue(RESTAURANT_ID);
@@ -280,6 +527,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await expect(
@@ -295,6 +543,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await expect(
@@ -312,6 +561,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await expect(
@@ -333,6 +583,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await expect(
@@ -353,6 +604,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await expect(
@@ -371,7 +623,7 @@ describe('OrdersService', () => {
       prisma.order.findFirst.mockResolvedValue(
         buildOrder({ status: OrderStatus.PENDING }),
       );
-      prisma.__tx.order.update.mockResolvedValue(
+      prisma.__tx.order.findUniqueOrThrow.mockResolvedValue(
         buildOrder({ status: OrderStatus.ACCEPTED }),
       );
       prisma.__tx.order.count.mockResolvedValue(1);
@@ -379,6 +631,7 @@ describe('OrdersService', () => {
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         gateway as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       const result = await service.updateStatus(
@@ -397,13 +650,14 @@ describe('OrdersService', () => {
       prisma.order.findFirst.mockResolvedValue(
         buildOrder({ status: OrderStatus.SERVED }),
       );
-      prisma.__tx.order.update.mockResolvedValue(
+      prisma.__tx.order.findUniqueOrThrow.mockResolvedValue(
         buildOrder({ status: OrderStatus.PAID }),
       );
       prisma.__tx.order.count.mockResolvedValue(0);
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await service.updateStatus(
@@ -419,12 +673,169 @@ describe('OrdersService', () => {
       });
     });
 
+    it('lets a Server mark Ready -> Served and records who served it', async () => {
+      const prisma = buildPrismaMock();
+      prisma.order.findFirst.mockResolvedValue(
+        buildOrder({ status: OrderStatus.READY }),
+      );
+      prisma.__tx.order.findUniqueOrThrow.mockResolvedValue(
+        buildOrder({ status: OrderStatus.SERVED, servedById: 'server-1' }),
+      );
+      prisma.__tx.order.count.mockResolvedValue(1);
+      const service = new OrdersService(
+        prisma as unknown as PrismaService,
+        buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
+      );
+
+      await service.updateStatus(
+        RESTAURANT_ID,
+        'order-1',
+        OrderStatus.SERVED,
+        buildUser({ id: 'server-1', role: StaffRole.SERVER }),
+      );
+
+      const [[updateCall]] = prisma.__tx.order.updateMany.mock.calls as [
+        [
+          {
+            where: { id: string; restaurantId: string; status: OrderStatus };
+            data: { servedById?: string; servedAt?: Date };
+          },
+        ],
+      ];
+
+      // The current status in the WHERE is the whole double-serve guard:
+      // it makes the write a compare-and-set rather than a blind update.
+      expect(updateCall.where).toEqual({
+        id: 'order-1',
+        restaurantId: RESTAURANT_ID,
+        status: OrderStatus.READY,
+      });
+      expect(updateCall.data.servedById).toBe('server-1');
+      expect(updateCall.data.servedAt).toBeInstanceOf(Date);
+    });
+
+    it('refuses to serve an order a second time, naming the server who already took it', async () => {
+      const prisma = buildPrismaMock();
+      // Both servers read the same Ready order and both pass the
+      // transition check — reads don't lock.
+      prisma.order.findFirst.mockResolvedValue(
+        buildOrder({ status: OrderStatus.READY }),
+      );
+      // The conditional update matches nothing: the other server's write
+      // already moved it off Ready.
+      prisma.__tx.order.updateMany.mockResolvedValue({ count: 0 });
+      prisma.__tx.order.findFirst.mockResolvedValue({
+        ...buildOrder({ status: OrderStatus.SERVED, servedById: 'server-1' }),
+        servedBy: { name: 'Amina' },
+      });
+      const gateway = buildGatewayMock();
+      const service = new OrdersService(
+        prisma as unknown as PrismaService,
+        gateway as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
+      );
+
+      await expect(
+        service.updateStatus(
+          RESTAURANT_ID,
+          'order-1',
+          OrderStatus.SERVED,
+          buildUser({ id: 'server-2', role: StaffRole.SERVER }),
+        ),
+      ).rejects.toThrow(/already served by Amina/);
+
+      // The loser must not tell the table anything happened.
+      expect(gateway.emitOrderUpdated).not.toHaveBeenCalled();
+    });
+
+    it('names the server who took it when the order is already Served, rather than reporting SERVED -> SERVED', async () => {
+      const prisma = buildPrismaMock();
+      // The everyday double-serve: not a simultaneous tap, just a second
+      // server arriving at an order that already went out. This is caught
+      // before the transition table, which would otherwise reject it with
+      // an unhelpful "cannot transition an order from SERVED to SERVED".
+      prisma.order.findFirst
+        .mockResolvedValueOnce(
+          buildOrder({ status: OrderStatus.SERVED, servedById: 'server-1' }),
+        )
+        .mockResolvedValueOnce({
+          ...buildOrder({ status: OrderStatus.SERVED, servedById: 'server-1' }),
+          servedBy: { name: 'Amina' },
+        });
+      const service = new OrdersService(
+        prisma as unknown as PrismaService,
+        buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
+      );
+
+      await expect(
+        service.updateStatus(
+          RESTAURANT_ID,
+          'order-1',
+          OrderStatus.SERVED,
+          buildUser({ id: 'server-2', role: StaffRole.SERVER }),
+        ),
+      ).rejects.toThrow(/already served by Amina/);
+      // Rejected before any write is attempted.
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('reports a lost race on any other transition without claiming it was served', async () => {
+      const prisma = buildPrismaMock();
+      prisma.order.findFirst.mockResolvedValue(
+        buildOrder({ status: OrderStatus.PENDING }),
+      );
+      prisma.__tx.order.updateMany.mockResolvedValue({ count: 0 });
+      prisma.__tx.order.findFirst.mockResolvedValue({
+        ...buildOrder({ status: OrderStatus.CANCELLED }),
+        servedBy: null,
+      });
+      const service = new OrdersService(
+        prisma as unknown as PrismaService,
+        buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
+      );
+
+      await expect(
+        service.updateStatus(
+          RESTAURANT_ID,
+          'order-1',
+          OrderStatus.ACCEPTED,
+          buildUser(),
+        ),
+      ).rejects.toThrow(/just moved this order to CANCELLED/);
+    });
+
+    it('forbids a Server from cancelling an order — refusing an order is a management call', async () => {
+      const prisma = buildPrismaMock();
+      prisma.order.findFirst.mockResolvedValue(
+        buildOrder({ status: OrderStatus.PENDING }),
+      );
+      const service = new OrdersService(
+        prisma as unknown as PrismaService,
+        buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
+      );
+
+      await expect(
+        service.updateStatus(
+          RESTAURANT_ID,
+          'order-1',
+          OrderStatus.CANCELLED,
+          buildUser({ role: StaffRole.SERVER }),
+        ),
+      ).rejects.toThrow(ForbiddenException);
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    });
+
     it('throws NotFoundException for an order in a different restaurant before any transition check', async () => {
       const prisma = buildPrismaMock();
       prisma.order.findFirst.mockResolvedValue(null);
       const service = new OrdersService(
         prisma as unknown as PrismaService,
         buildGatewayMock() as unknown as RealtimeGateway,
+        buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
       await expect(

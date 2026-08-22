@@ -17,12 +17,41 @@ describe('HealthController (e2e)', () => {
   it('/health (GET) reports database connectivity', async () => {
     const response = await request(app.getHttpServer()).get('/health');
 
-    // Requires a real DATABASE_URL and reachable Postgres instance to
-    // return 200; asserting the shape here rather than the status code
-    // keeps this test meaningful whether or not a DB is available in
-    // the environment running it.
-    expect(response.body).toHaveProperty('status');
-    expect(response.body).toHaveProperty('info');
-    expect(response.body).toHaveProperty('details');
+    expect(response.status).toBe(200);
+
+    // Terminus' own payload sits inside the standard success envelope —
+    // /health is a controller response like any other, and
+    // TransformInterceptor is registered globally. Infra probes are
+    // unaffected: the Docker HEALTHCHECK tests the status code, not the
+    // body (see Dockerfile).
+    //
+    // This assertion used to look for `status` at the top level and pass
+    // over the envelope entirely, which meant it failed against a
+    // perfectly healthy API. It was also written to assert shape rather
+    // than status "whether or not a DB is available" — a hedge that no
+    // longer applies now the suite requires a reachable Postgres to run
+    // at all (see test/utils/load-env.ts), so the real answer can be
+    // asserted instead.
+    expect(response.body).toMatchObject({
+      success: true,
+      data: {
+        status: 'ok',
+        info: { database: { status: 'up' } },
+        details: { database: { status: 'up' } },
+      },
+    });
+    expect(typeof (response.body as { timestamp: unknown }).timestamp).toBe(
+      'string',
+    );
+  });
+
+  it('/health (GET) is reachable without a staff token and outside the API prefix', async () => {
+    // Two things infra depends on, both easy to break from a distance:
+    // @Public() keeps the global JwtAuthGuard off it, and
+    // VERSION_NEUTRAL keeps it off /v1 despite the global default
+    // version (see HealthController's comment).
+    await request(app.getHttpServer()).get('/health').expect(200);
+    await request(app.getHttpServer()).get('/v1/health').expect(404);
+    await request(app.getHttpServer()).get('/api/v1/health').expect(404);
   });
 });

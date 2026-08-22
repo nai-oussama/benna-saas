@@ -16,6 +16,20 @@ export interface AppConfig {
   cors: {
     origin: string | string[];
   };
+  /**
+   * What Express should believe about `X-Forwarded-For` — the value
+   * handed to `app.set('trust proxy', …)`. `false` (the default) means
+   * "there is no proxy in front of me, take the socket address".
+   *
+   * This is a security setting in both directions, which is why it has
+   * no clever default. Leave it off behind a reverse proxy and every
+   * request appears to come from the proxy, collapsing all of the
+   * per-IP rate limits into a single bucket shared by the whole
+   * internet. Turn it on when there is *no* proxy and any client can
+   * forge the header, which hands them a fresh rate-limit budget per
+   * request. Only the operator knows which is true.
+   */
+  trustProxy: boolean | number | string;
   throttle: {
     ttlMs: number;
     limit: number;
@@ -28,6 +42,72 @@ export interface AppConfig {
     secret: string;
     ttlSeconds: number;
   };
+  mail: {
+    /** Resend API key. Undefined is a supported state, not a
+     * misconfiguration: without it MailService logs each message (link
+     * included) instead of sending, which is what makes the verification
+     * and password-reset flows testable in local dev with no account. */
+    resendApiKey: string | undefined;
+    /** RFC 5322 From header, e.g. `Benna <no-reply@example.com>`. The
+     * domain must be one verified in the Resend dashboard. */
+    from: string;
+    /** Public base URL of the *frontend*, not this API — every link in
+     * an email points at a page the user opens in a browser. */
+    appUrl: string;
+  };
+  uploads: {
+    /** Where uploaded images are written, and served back from. */
+    directory: string;
+    maxBytes: number;
+    /** Pins the origin in returned image URLs. Left undefined in dev, so
+     * an upload is echoed back on whichever host the client used (Mac
+     * localhost or LAN IP); set it in production, where the reverse
+     * proxy's public host is the only correct answer. */
+    publicBaseUrl: string | undefined;
+  };
+  /**
+   * The PRO plan and how a restaurant pays for it. Every value a client
+   * might otherwise try to send us — price, currency, billed period —
+   * lives here and is read server-side at submission time, so a payment's
+   * amount is a fact about our price list rather than about the request
+   * body (see PaymentsService.submit).
+   */
+  billing: {
+    /** Trial length in whole days. 15 per the plan. */
+    trialDays: number;
+    /** Price of one month of PRO, in `currency` units (not centimes). */
+    monthlyPrice: number;
+    /** ISO 4217 — DZD. The billing currency is the platform's, and has
+     * nothing to do with the currency a restaurant prices its menu in. */
+    currency: string;
+    /** Months bought by one payment. One month, per the plan. */
+    periodMonths: number;
+    /**
+     * The official EDahabia payment instructions, shown verbatim to an
+     * Owner on the subscription page. Configured by whoever operates the
+     * platform, never hardcoded, and deliberately *not* per-restaurant:
+     * there is one account money goes to.
+     */
+    edahabia: {
+      accountName: string;
+      accountNumber: string;
+      /** Free text under the account details — bank, branch, whatever the
+       * operator needs the payer to know. Optional. */
+      instructions: string | undefined;
+      /** Where an Owner should turn if a payment goes wrong. Optional. */
+      supportContact: string | undefined;
+    };
+    /**
+     * Where payment receipts are written. Deliberately a *different*
+     * directory from `uploads.directory`, which main.ts serves to the
+     * whole internet as static files — a receipt naming a card and an
+     * amount must never be one guessed URL away from public. Nothing
+     * serves this directory; the only way back out is the authorized
+     * endpoint (see PaymentProofsService).
+     */
+    proofDirectory: string;
+    proofMaxBytes: number;
+  };
 }
 
 // CORS_ORIGIN is comma-separated (see .env.example) so local dev can
@@ -38,12 +118,35 @@ export interface AppConfig {
 // and browsers reject a wildcard origin combined with credentials — so
 // an operator who forgets to set CORS_ORIGIN in production would get a
 // silently broken API rather than an accidentally wide-open one.
-function parseCorsOrigin(raw: string): string | string[] {
+export function parseCorsOrigin(raw: string): string | string[] {
   const origins = raw
     .split(',')
     .map((origin) => origin.trim())
     .filter(Boolean);
   return origins.length > 1 ? origins : raw;
+}
+
+/**
+ * Accepts the three shapes Express understands, and nothing else:
+ *   - "false" / unset — no proxy (the default).
+ *   - a hop count ("1") — trust that many proxies nearest to us. This is
+ *     the right answer for a single load balancer, and is safer than
+ *     `true`, which trusts the entire forwarded chain including hops a
+ *     client wrote themselves.
+ *   - an IP or comma-separated list/CIDR — trust exactly these.
+ *
+ * "true" is deliberately *not* special-cased into a boolean. Express
+ * accepts it, but it means "trust every hop", which lets any client
+ * prepend an address and choose their own rate-limit bucket.
+ */
+function parseTrustProxy(raw: string | undefined): boolean | number | string {
+  const value = raw?.trim();
+
+  if (!value || value === 'false') {
+    return false;
+  }
+
+  return /^\d+$/.test(value) ? parseInt(value, 10) : value;
 }
 
 export default (): AppConfig => ({
@@ -56,6 +159,7 @@ export default (): AppConfig => ({
   cors: {
     origin: parseCorsOrigin(process.env.CORS_ORIGIN ?? 'http://localhost:3001'),
   },
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   throttle: {
     ttlMs: parseInt(process.env.THROTTLE_TTL_MS ?? '60000', 10),
     limit: parseInt(process.env.THROTTLE_LIMIT ?? '100', 10),
@@ -68,6 +172,37 @@ export default (): AppConfig => ({
     secret: process.env.CUSTOMER_SESSION_SECRET ?? '',
     ttlSeconds: parseInt(
       process.env.CUSTOMER_SESSION_TTL_SECONDS ?? '14400',
+      10,
+    ),
+  },
+  mail: {
+    // Empty string treated as absent, so commenting the value out and
+    // blanking it behave the same way.
+    resendApiKey: process.env.RESEND_API_KEY || undefined,
+    from: process.env.MAIL_FROM ?? 'Benna <onboarding@resend.dev>',
+    appUrl: process.env.APP_URL ?? 'http://localhost:3001',
+  },
+  uploads: {
+    directory: process.env.UPLOAD_DIR ?? './uploads',
+    maxBytes: parseInt(process.env.UPLOAD_MAX_BYTES ?? '5242880', 10),
+    publicBaseUrl: process.env.PUBLIC_BASE_URL || undefined,
+  },
+  billing: {
+    trialDays: parseInt(process.env.BILLING_TRIAL_DAYS ?? '15', 10),
+    monthlyPrice: parseInt(process.env.BILLING_MONTHLY_PRICE ?? '5000', 10),
+    currency: process.env.BILLING_CURRENCY ?? 'DZD',
+    periodMonths: parseInt(process.env.BILLING_PERIOD_MONTHS ?? '1', 10),
+    edahabia: {
+      accountName: process.env.EDAHABIA_ACCOUNT_NAME ?? 'Benna SaaS',
+      accountNumber:
+        process.env.EDAHABIA_ACCOUNT_NUMBER ?? '0000 0000 0000 0000',
+      instructions: process.env.EDAHABIA_INSTRUCTIONS || undefined,
+      supportContact: process.env.BILLING_SUPPORT_CONTACT || undefined,
+    },
+    proofDirectory:
+      process.env.PAYMENT_PROOF_DIR ?? './private-uploads/payment-proofs',
+    proofMaxBytes: parseInt(
+      process.env.PAYMENT_PROOF_MAX_BYTES ?? '5242880',
       10,
     ),
   },

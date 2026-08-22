@@ -14,8 +14,22 @@ the requirements these decisions trace back to.
   `displayOrder`. Not required to be contiguous or gap-free.
 - No soft delete on Category itself. Deleting a category that still has
   active (non-soft-deleted) menu items is rejected by the service layer
-  with a 409 — move or delete the items first. `onDelete: Restrict` on
-  `MenuItem.category` is the DB-level backstop for the same rule.
+  with a 409 — move or delete the items first.
+- `MenuItem.category` is `onDelete: SetNull`, and `MenuItem.categoryId`
+  is nullable to allow it. It was originally `Restrict`, described here
+  as "the DB-level backstop for the same rule" — but it was never the
+  same rule. The rule ignores soft-deleted items; `Restrict` blocks on
+  every referencing row, soft-deleted included. A category whose items
+  had all been retired therefore passed `CategoriesService.remove()`'s
+  own check and then died on a raw foreign-key violation (P2003,
+  surfacing as a 500), so it could never be deleted at all.
+  `SetNull` makes the constraint match the rule: a retired item keeps
+  existing — the whole point of soft-deleting it, so
+  `OrderItem.menuItemId` stays resolvable for historical orders and
+  best-seller analytics — and simply stops belonging to a category. The
+  409 remains the real enforcement point, and fires before the database
+  is reached. A `categoryId` of null therefore means one specific thing:
+  "this item was retired, and its category was deleted afterwards".
 
 ## MenuItem
 

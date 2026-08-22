@@ -7,6 +7,9 @@ import { useAuth } from "@/lib/auth/auth-context";
 
 const DEFAULT_ROUTE_BY_ROLE: Record<string, string> = {
   KITCHEN_STAFF: "/staff/kitchen",
+  // A server signs in mid-shift with a table already waiting on them, so
+  // they land on the Service board rather than an order history.
+  SERVER: "/staff/service",
   MANAGER: "/staff/orders",
   OWNER: "/staff/orders",
   SYSTEM_ADMIN: "/staff/admin/restaurants",

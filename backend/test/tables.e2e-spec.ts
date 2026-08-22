@@ -1,8 +1,8 @@
 import { INestApplication } from '@nestjs/common';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient, StaffRole } from '@prisma/client';
+import { StaffRole } from '@prisma/client';
 import request from 'supertest';
 import { App } from 'supertest/types';
+import { createTestPrismaClient } from './utils/prisma-client';
 import { createTestApp } from './utils/test-app';
 import {
   FixtureUser,
@@ -21,9 +21,7 @@ import {
  */
 describe('Tables (e2e)', () => {
   let app: INestApplication<App>;
-  const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
-  });
+  const prisma = createTestPrismaClient();
   let tenantA: TenantFixture;
   let tenantB: TenantFixture;
   let kitchenA: FixtureUser;

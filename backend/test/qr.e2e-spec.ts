@@ -1,10 +1,10 @@
 import { INestApplication } from '@nestjs/common';
-import { PrismaPg } from '@prisma/adapter-pg';
-import { PrismaClient, StaffRole } from '@prisma/client';
+import { StaffRole } from '@prisma/client';
 import * as jwt from 'jsonwebtoken';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { CUSTOMER_SESSION_COOKIE_NAME } from '../src/customer-session/customer-session.service';
+import { createTestPrismaClient } from './utils/prisma-client';
 import { createTestApp } from './utils/test-app';
 import {
   TenantFixture,
@@ -34,9 +34,7 @@ function extractCookie(response: request.Response, name: string): string {
  */
 describe('QR scan (e2e)', () => {
   let app: INestApplication<App>;
-  const prisma = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
-  });
+  const prisma = createTestPrismaClient();
   let tenant: TenantFixture;
   let managerToken: string;
 

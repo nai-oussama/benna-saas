@@ -4,11 +4,13 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Loader2, TriangleAlert } from "lucide-react";
 import { qrApi } from "@/lib/api/qr";
-import { ApiError } from "@/lib/api/client";
+import { ApiError, isSubscriptionRequired } from "@/lib/api/client";
 import { saveCustomerContext } from "@/lib/customer/session-store";
+import { useT } from "@/lib/i18n/i18n-provider";
 
 export function QrScanClient({ qrToken }: { qrToken: string }) {
   const router = useRouter();
+  const t = useT();
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -23,17 +25,24 @@ export function QrScanClient({ qrToken }: { qrToken: string }) {
       })
       .catch((err: unknown) => {
         if (cancelled) return;
+        // A lapsed subscription (402) gets its own localized line
+        // rather than the API's English sentence: this screen is the
+        // one part of the product a diner sees in their own language,
+        // and "the restaurant hasn't paid" is not their problem to
+        // read about.
         setError(
-          err instanceof ApiError
-            ? err.message
-            : "Couldn't reach the restaurant. Check your connection and try again.",
+          isSubscriptionRequired(err)
+            ? t.customer.qrScan.notServing
+            : err instanceof ApiError
+              ? err.message
+              : t.customer.qrScan.unreachable,
         );
       });
 
     return () => {
       cancelled = true;
     };
-  }, [qrToken, router]);
+  }, [qrToken, router, t]);
 
   return (
     <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-24 text-center">
@@ -43,7 +52,7 @@ export function QrScanClient({ qrToken }: { qrToken: string }) {
             <TriangleAlert className="size-6" />
           </div>
           <div>
-            <p className="font-medium">Can&apos;t open this menu</p>
+            <p className="font-medium">{t.customer.qrScan.cantOpen}</p>
             <p className="mt-1 max-w-xs text-sm text-muted-foreground">
               {error}
             </p>
@@ -52,7 +61,9 @@ export function QrScanClient({ qrToken }: { qrToken: string }) {
       ) : (
         <div role="status" aria-busy="true" className="flex flex-col items-center gap-4">
           <Loader2 aria-hidden className="size-8 animate-spin text-muted-foreground" />
-          <p className="text-sm text-muted-foreground">Opening the menu…</p>
+          <p className="text-sm text-muted-foreground">
+            {t.customer.qrScan.opening}
+          </p>
         </div>
       )}
     </div>

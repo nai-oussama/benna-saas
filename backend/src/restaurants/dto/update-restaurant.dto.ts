@@ -1,17 +1,20 @@
 import {
+  IsBoolean,
   IsISO4217CurrencyCode,
+  IsLatitude,
+  IsLongitude,
   IsObject,
   IsOptional,
   IsString,
-  IsUrl,
   Matches,
   MaxLength,
   MinLength,
 } from 'class-validator';
+import { IsImageUrl } from '../../common/validation/is-image-url.decorator';
 
 // Every field optional for PATCH semantics — deliberately not
 // @nestjs/mapped-types' PartialType to avoid pulling in an extra
-// dependency for six fields; keep the two DTOs in sync by hand.
+// dependency for a handful of fields; keep the two DTOs in sync by hand.
 export class UpdateRestaurantDto {
   @IsOptional()
   @IsString()
@@ -20,7 +23,7 @@ export class UpdateRestaurantDto {
   name?: string;
 
   @IsOptional()
-  @IsUrl()
+  @IsImageUrl()
   logoUrl?: string;
 
   @IsOptional()
@@ -46,4 +49,34 @@ export class UpdateRestaurantDto {
   @IsOptional()
   @IsObject()
   openingHours?: Record<string, unknown>;
+
+  // --- Public discovery profile (see DiscoveryService) ---
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  description?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(60)
+  cuisine?: string;
+
+  @IsOptional()
+  @IsImageUrl()
+  coverImageUrl?: string;
+
+  @IsOptional()
+  @IsLatitude()
+  latitude?: number;
+
+  @IsOptional()
+  @IsLongitude()
+  longitude?: number;
+
+  // See CreateRestaurantDto: the restaurant's own delivery-vs-showcase
+  // choice, never inferred.
+  @IsOptional()
+  @IsBoolean()
+  deliveryEnabled?: boolean;
 }

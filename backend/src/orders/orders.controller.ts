@@ -81,6 +81,7 @@ export class OrdersController {
 
   @Roles(
     StaffRole.KITCHEN_STAFF,
+    StaffRole.SERVER,
     StaffRole.MANAGER,
     StaffRole.OWNER,
     StaffRole.SYSTEM_ADMIN,

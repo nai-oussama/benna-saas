@@ -143,7 +143,13 @@ export default function KitchenDashboardPage() {
                       <OrderCard
                         key={order.id}
                         order={order}
-                        tableLabel={tableLabel.get(order.tableId) ?? "?"}
+                        // Delivery orders have no tableId; OrderCard shows the
+                        // customer instead and ignores this.
+                        tableLabel={
+                          order.tableId
+                            ? (tableLabel.get(order.tableId) ?? "?")
+                            : ""
+                        }
                         currency={currency}
                         footer={
                           column.nextStatus && column.actionLabel ? (
