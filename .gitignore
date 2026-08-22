@@ -61,3 +61,8 @@ backend/private-uploads/
 
 # Stray Next.js trace output that lands in the backend directory.
 backend/.next/
+
+# TypeScript incremental build cache. Now lands at the backend root
+# (build output is pinned to dist/ via rootDir), and a stale one will
+# make `nest build` emit nothing at all.
+*.tsbuildinfo
