@@ -19,6 +19,7 @@ import { RestaurantGridSkeleton } from "@/components/shared/loading-skeletons";
 import { RestaurantCard } from "@/components/public/restaurant-card";
 import type { RestaurantSort } from "@/lib/api/discovery";
 import { discoveryApi } from "@/lib/api/discovery";
+import type { RestaurantSummary } from "@/lib/api/types";
 import { useAsync } from "@/lib/hooks/use-async";
 import { useGeolocation } from "@/lib/hooks/use-geolocation";
 import type { Dictionary } from "@/lib/i18n/dictionaries/en";
@@ -36,10 +37,14 @@ export function RestaurantsBrowser({
   initialSearch,
   initialSort,
   initialDeliveryOnly,
+  initialRestaurants,
 }: {
   initialSearch: string;
   initialSort: RestaurantSort;
   initialDeliveryOnly: boolean;
+  /** The server's answer for the filters in the URL, or null if that
+   * fetch failed — in which case the client retries it on mount. */
+  initialRestaurants: RestaurantSummary[] | null;
 }) {
   const router = useRouter();
   const t = useT();
@@ -73,9 +78,18 @@ export function RestaurantsBrowser({
       params.set("delivery", "true");
     }
     const query = params.toString();
-    router.replace(query ? `/restaurants?${query}` : "/restaurants", {
-      scroll: false,
-    });
+    const next = query ? `/restaurants?${query}` : "/restaurants";
+
+    // Skip when the address bar already says this — which it does on
+    // mount, since that state was read out of the URL in the first place.
+    // Now that the page fetches on the server, a no-op replace is not
+    // free: it asks Next to re-render the route, which re-runs the
+    // listing request for results the visitor is already looking at.
+    if (`${window.location.pathname}${window.location.search}` === next) {
+      return;
+    }
+
+    router.replace(next, { scroll: false });
   }, [debouncedSearch, sort, deliveryOnly, router]);
 
   // Asking for "nearest" is the consent: the prompt only ever follows the
@@ -87,26 +101,55 @@ export function RestaurantsBrowser({
     }
   }, [sort, locationStatus, requestLocation]);
 
+  /**
+   * True while what's on screen is still exactly what the server already
+   * answered: no filter touched, and no coordinates that would reorder
+   * the list. The moment any of those changes, the client owns the
+   * results again and fetches normally.
+   *
+   * A failed server fetch (null) is deliberately not pristine — that
+   * falls through to a client fetch, which is what surfaces the retry.
+   */
+  const isPristine =
+    initialRestaurants !== null &&
+    debouncedSearch === initialSearch &&
+    sort === initialSort &&
+    deliveryOnly === initialDeliveryOnly &&
+    coords === null;
+
   const fetchRestaurants = useCallback(
     () =>
-      discoveryApi.listRestaurants({
-        search: debouncedSearch,
-        sort,
-        latitude: coords?.latitude,
-        longitude: coords?.longitude,
-        // Undefined rather than false when the chip is off: "delivery=false"
-        // would hide every restaurant that does deliver, the opposite of
-        // what an untouched filter should do.
-        delivery: deliveryOnly ? true : undefined,
-      }),
-    [debouncedSearch, sort, coords, deliveryOnly],
+      // Resolving with what the server already sent, rather than asking
+      // for it a second time. useAsync still runs on mount; this keeps
+      // that from costing a duplicate request for a list we have.
+      isPristine && initialRestaurants
+        ? Promise.resolve(initialRestaurants)
+        : discoveryApi.listRestaurants({
+            search: debouncedSearch,
+            sort,
+            latitude: coords?.latitude,
+            longitude: coords?.longitude,
+            // Undefined rather than false when the chip is off: "delivery=false"
+            // would hide every restaurant that does deliver, the opposite of
+            // what an untouched filter should do.
+            delivery: deliveryOnly ? true : undefined,
+          }),
+    [isPristine, initialRestaurants, debouncedSearch, sort, coords, deliveryOnly],
   );
   const {
-    data: restaurants,
-    error,
+    data: fetchedRestaurants,
+    error: fetchError,
     isLoading,
     refetch,
   } = useAsync(fetchRestaurants);
+
+  // While pristine the server's list is rendered directly, not useAsync's
+  // state. useAsync starts every mount at `data: null, isLoading: true`,
+  // and reading it here would emit the skeleton during SSR — which is the
+  // exact thing this page was changed to stop doing.
+  const restaurants = isPristine ? initialRestaurants : fetchedRestaurants;
+  const error = isPristine ? null : fetchError;
+  const showSkeleton = !isPristine && isLoading;
 
   const isSortingByDistance = sort === "nearest" && coords !== null;
 
@@ -200,7 +243,7 @@ export function RestaurantsBrowser({
         t={t}
       />
 
-      {isLoading ? (
+      {showSkeleton ? (
         <RestaurantGridSkeleton />
       ) : error ? (
         <Alert variant="destructive">

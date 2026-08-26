@@ -9,6 +9,7 @@ import {
   isLocale,
   matchLocale,
 } from "@/lib/i18n/locales";
+import { SITE_URL } from "@/lib/seo/site";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -24,13 +25,10 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   /**
    * Next needs an absolute base to resolve the Open Graph image below —
-   * without it every unfurl points at localhost. Reuses the same variable
-   * the table QR codes are built from, since both answer the same
-   * question: what URL is this deployment reachable at?
+   * without it every unfurl points at localhost. Shared with robots.txt
+   * and the sitemap via SITE_URL so all three agree on the origin.
    */
-  metadataBase: new URL(
-    process.env.NEXT_PUBLIC_APP_BASE_URL ?? "http://localhost:3001",
-  ),
+  metadataBase: new URL(SITE_URL),
   title: {
     default: "Benna — بنّة",
     template: "%s — Benna",

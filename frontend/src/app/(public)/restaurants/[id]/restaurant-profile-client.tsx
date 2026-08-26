@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback } from "react";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   Bike,
@@ -16,7 +16,6 @@ import {
 } from "lucide-react";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/shared/empty-state";
 import { StarRatingDisplay } from "@/components/shared/star-rating";
 import { RatingSummary } from "@/components/public/rating-summary";
@@ -26,40 +25,31 @@ import {
   useDeliveryBasket,
   type DeliveryBasket,
 } from "@/components/public/delivery-order-panel";
-import { discoveryApi } from "@/lib/api/discovery";
 import type { RestaurantProfile } from "@/lib/api/types";
-import { useAsync } from "@/lib/hooks/use-async";
 import type { Dictionary } from "@/lib/i18n/dictionaries/en";
 import { useT } from "@/lib/i18n/i18n-provider";
 import { useFormatters } from "@/lib/i18n/use-formatters";
+import type { RestaurantLoad } from "./load-restaurant";
 
-export function RestaurantProfileClient({
-  restaurantId,
-}: {
-  restaurantId: string;
-}) {
+/**
+ * Renders a profile the server already fetched.
+ *
+ * Still a client component, and deliberately so: it owns the delivery
+ * basket, and every string on the page comes from the i18n context. What
+ * changed is that it no longer *fetches* — the data arrives as a prop, so
+ * this whole tree renders during SSR instead of emitting a skeleton and
+ * filling itself in after hydration. That is what puts the restaurant's
+ * name, menu and reviews in the initial HTML.
+ */
+export function RestaurantProfileClient({ result }: { result: RestaurantLoad }) {
   const t = useT();
-  const fetchRestaurant = useCallback(
-    () => discoveryApi.getRestaurant(restaurantId),
-    [restaurantId],
-  );
-  // Called unconditionally, above the loading/error returns below — it's a
-  // hook, so it can't sit behind the `restaurant.deliveryEnabled` check
-  // that decides whether the basket is actually shown.
+  const router = useRouter();
+  // Called unconditionally, above the error returns below — it's a hook,
+  // so it can't sit behind the `restaurant.deliveryEnabled` check that
+  // decides whether the basket is actually shown.
   const basket = useDeliveryBasket();
-  const {
-    data: restaurant,
-    error,
-    errorStatusCode,
-    isLoading,
-    refetch,
-  } = useAsync(fetchRestaurant);
 
-  if (isLoading) {
-    return <ProfileSkeleton />;
-  }
-
-  if (errorStatusCode === 404) {
+  if (result.status === "not-found") {
     return (
       <Shell>
         <EmptyState
@@ -80,13 +70,21 @@ export function RestaurantProfileClient({
     );
   }
 
-  if (error || !restaurant) {
+  if (result.status === "error") {
     return (
       <Shell>
         <Alert variant="destructive">
           <AlertDescription className="flex flex-wrap items-center gap-3">
-            {error ?? t.common.somethingWentWrong}
-            <Button variant="outline" size="sm" onClick={refetch}>
+            {result.message ?? t.common.somethingWentWrong}
+            {/* Retrying now means asking the server to render the route
+                again, since the server is what fetches. router.refresh()
+                re-runs the load and swaps in the result without a full
+                page reload or losing the basket. */}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => router.refresh()}
+            >
               {t.common.tryAgain}
             </Button>
           </AlertDescription>
@@ -94,6 +92,8 @@ export function RestaurantProfileClient({
       </Shell>
     );
   }
+
+  const { restaurant } = result;
 
   return (
     <div className="flex flex-1 flex-col">
@@ -425,42 +425,4 @@ function readOpeningHours(
   );
 
   return entries.length > 0 ? entries : null;
-}
-
-function ProfileSkeleton() {
-  const t = useT();
-
-  return (
-    <div role="status" aria-busy="true" className="flex flex-1 flex-col">
-      <span className="sr-only">{t.shared.loading.restaurant}</span>
-      <div aria-hidden className="flex flex-1 flex-col">
-        <Skeleton className="h-48 w-full rounded-none sm:h-64" />
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-8 px-4 py-8 sm:px-6">
-          <div className="flex flex-col gap-3">
-            <Skeleton className="h-3 w-24" />
-            <Skeleton className="h-8 w-64" />
-            <Skeleton className="h-4 w-full max-w-md" />
-          </div>
-          <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_20rem]">
-            <div className="flex flex-col gap-4">
-              <Skeleton className="h-6 w-24" />
-              {Array.from({ length: 4 }).map((_, index) => (
-                <div
-                  key={index}
-                  className="flex flex-col gap-2 rounded-xl border p-3"
-                >
-                  <div className="flex justify-between gap-3">
-                    <Skeleton className="h-4 w-2/5" />
-                    <Skeleton className="h-4 w-14" />
-                  </div>
-                  <Skeleton className="h-3 w-3/5" />
-                </div>
-              ))}
-            </div>
-            <Skeleton className="h-56 w-full rounded-2xl" />
-          </div>
-        </div>
-      </div>
-    </div>
-  );
 }
