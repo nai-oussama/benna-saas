@@ -61,8 +61,9 @@
   --card-foreground: oklch(0.145 0 0);
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.145 0 0);
-  /* Brand red — primary CTA / active-state color across the app. */
-  --primary: oklch(0.577 0.245 27.325);
+  /* Brand teal — primary CTA / active-state color across the app. This is
+     the logo wordmark color (#12707A) exactly, not an approximation. */
+  --primary: oklch(0.5 0.081 206.253);
   --primary-foreground: oklch(0.985 0 0);
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
@@ -72,29 +73,30 @@
      surfaces feel on-brand without yellow reading as overused. */
   --accent: oklch(0.969 0.02 95);
   --accent-foreground: oklch(0.205 0 0);
-  /* A distinct, deeper red from --primary so destructive actions read as
-     "danger" rather than duplicating the brand CTA color. */
+  /* Stays red now that the brand color is teal — destructive is a semantic
+     "danger" signal, not a brand color, and it no longer has to be tuned
+     away from --primary to avoid reading as the CTA. */
   --destructive: oklch(0.505 0.213 27.518);
   --destructive-foreground: oklch(0.985 0 0);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
-  --ring: oklch(0.637 0.237 25.331);
-  --chart-1: oklch(0.577 0.245 27.325);
+  --ring: oklch(0.56 0.078 206.253);
+  --chart-1: oklch(0.5 0.081 206.253);
   --chart-2: oklch(0.769 0.188 70.08);
   --chart-3: oklch(0.596 0.145 163);
   --chart-4: oklch(0.588 0.158 241);
   --chart-5: oklch(0.541 0.223 293);
   --radius: 0.625rem;
   /* Dark-neutral sidebar chrome — separates staff-app navigation from
-     content and gives the red active-state something to pop against. */
+     content and gives the teal active-state something to pop against. */
   --sidebar: oklch(0.19 0.006 30);
   --sidebar-foreground: oklch(0.93 0 0);
-  --sidebar-primary: oklch(0.577 0.245 27.325);
+  --sidebar-primary: oklch(0.5 0.081 206.253);
   --sidebar-primary-foreground: oklch(0.985 0 0);
   --sidebar-accent: oklch(0.26 0.008 30);
   --sidebar-accent-foreground: oklch(0.98 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.637 0.237 25.331);
+  --sidebar-ring: oklch(0.56 0.078 206.253);
   --brand-yellow: oklch(0.769 0.188 70.08);
   --brand-yellow-foreground: oklch(0.145 0 0);
 }
@@ -106,7 +108,9 @@
   --card-foreground: oklch(0.985 0 0);
   --popover: oklch(0.205 0 0);
   --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.637 0.237 25.331);
+  /* Brand teal lifted out of the dark-surface lightness band so the CTA
+     still carries the near-black --primary-foreground legibly. */
+  --primary: oklch(0.68 0.095 206.253);
   --primary-foreground: oklch(0.145 0 0);
   --secondary: oklch(0.269 0 0);
   --secondary-foreground: oklch(0.985 0 0);
@@ -118,24 +122,24 @@
   --destructive-foreground: oklch(0.145 0 0);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.637 0.237 25.331);
+  --ring: oklch(0.68 0.095 206.253);
   /* Stepped down from the light-mode amber so it stays inside the
      dark-surface lightness band for chart marks (validated) — the
      lighter --brand-yellow above is for UI accents, which have
      different constraints than a filled data mark. */
-  --chart-1: oklch(0.637 0.237 25.331);
+  --chart-1: oklch(0.68 0.095 206.253);
   --chart-2: oklch(0.666 0.179 58.318);
   --chart-3: oklch(0.65 0.145 163);
   --chart-4: oklch(0.65 0.158 241);
   --chart-5: oklch(0.6 0.223 293);
   --sidebar: oklch(0.14 0.006 30);
   --sidebar-foreground: oklch(0.93 0 0);
-  --sidebar-primary: oklch(0.637 0.237 25.331);
+  --sidebar-primary: oklch(0.68 0.095 206.253);
   --sidebar-primary-foreground: oklch(0.145 0 0);
   --sidebar-accent: oklch(0.22 0.008 30);
   --sidebar-accent-foreground: oklch(0.98 0 0);
   --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.637 0.237 25.331);
+  --sidebar-ring: oklch(0.68 0.095 206.253);
   --brand-yellow: oklch(0.828 0.189 84.429);
   --brand-yellow-foreground: oklch(0.145 0 0);
 }
