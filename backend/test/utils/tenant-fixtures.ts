@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { PrismaClient, StaffRole, SubscriptionStatus } from '@prisma/client';
-import { hashPassword } from '../../src/common/utils/password.util';
 import { roleSlotFor } from '../../src/users/staff-roles';
+import { createTestAuthUser, deleteTestAuthUsers } from './supabase-test-admin';
 
 // Fixed so every seeded fixture's user can log in through the real
 // POST /auth/login endpoint in HTTP-level tests without each test having
 // to know/generate its own password.
+//
+// Must satisfy Supabase's password policy as well as ours now, since
+// this is the password an identity is actually created with.
 export const TENANT_FIXTURE_PASSWORD = 'Sup3r-Secret-Test-Password!';
 
 export interface FixtureUser {
@@ -102,6 +105,24 @@ export async function clearTrialClaims(
   });
 }
 
+/**
+ * Creates a fixture account in **both** stores: the identity in Supabase
+ * Auth, the authorization row in Postgres, sharing one id.
+ *
+ * This is the seam the Supabase migration moved. A fixture used to be a
+ * single Prisma insert with a bcrypt hash in it; there is no password
+ * column left to write, so the credential has to be created where
+ * credentials now live. The signature is unchanged, which is what keeps
+ * the ~24 suites that only *use* fixtures from needing edits.
+ *
+ * The identity comes first. If the Prisma insert then fails — a role
+ * slot already taken, say — teardown never runs for a fixture that was
+ * never returned, so the identity would leak. That is the same
+ * compensating-transaction problem the application solves with
+ * AccountProvisioningService.withAuthUser, and it is solved the same way
+ * here rather than differently, so a fixture failure leaves no debris to
+ * confuse the next run.
+ */
 async function seedUser(
   prisma: PrismaClient,
   restaurantId: string | null,
@@ -118,27 +139,46 @@ async function seedUser(
   const suffix = randomUUID().replace(/-/g, '').slice(0, 16);
   const email = `${label}-${role}-${suffix}@example.test`.toLowerCase();
 
-  const user = await prisma.user.create({
-    data: {
-      restaurantId,
-      email,
-      passwordHash: await hashPassword(TENANT_FIXTURE_PASSWORD),
-      name: `${label} ${role}`,
-      role,
-      // Derived, never hardcoded — this is the column the
-      // one-account-per-role index keys on, and seeding it by hand would
-      // let fixtures create a second Manager the API would refuse.
-      roleSlot: roleSlotFor(role),
-      // Verified by default, because verification is a hard gate: an
-      // unverified fixture can't log in and can't touch a single
-      // protected route (see EmailVerifiedGuard), so every suite that
-      // isn't specifically *about* verification would fail on setup.
-      // These stand in for established accounts, which is what the rest
-      // of the suite means by "a Manager". Pass `verified: false` to
-      // seed one deliberately stuck outside the gate.
-      emailVerifiedAt: options.verified === false ? null : new Date(),
-    },
-  });
+  // Verified by default, because verification is a hard gate: an
+  // unverified fixture can't sign in — Supabase refuses to open a
+  // session for an unconfirmed address at all — and can't touch a
+  // single protected route (see EmailVerifiedGuard), so every suite
+  // that isn't specifically *about* verification would fail on setup.
+  // These stand in for established accounts, which is what the rest of
+  // the suite means by "a Manager". Pass `verified: false` to seed one
+  // deliberately stuck outside the gate.
+  const verified = options.verified !== false;
+  const authUserId = await createTestAuthUser(
+    email,
+    TENANT_FIXTURE_PASSWORD,
+    verified,
+  );
+
+  let user;
+
+  try {
+    user = await prisma.user.create({
+      data: {
+        // Equal to the Supabase identity — the pairing the whole auth
+        // path depends on. A mismatch here would make every fixture
+        // authenticate as nobody.
+        id: authUserId,
+        restaurantId,
+        email,
+        name: `${label} ${role}`,
+        role,
+        // Derived, never hardcoded — this is the column the
+        // one-account-per-role index keys on, and seeding it by hand
+        // would let fixtures create a second Manager the API would
+        // refuse.
+        roleSlot: roleSlotFor(role),
+        emailVerifiedAt: verified ? new Date() : null,
+      },
+    });
+  } catch (error) {
+    await deleteTestAuthUsers([authUserId]);
+    throw error;
+  }
 
   return {
     id: user.id,
@@ -221,10 +261,44 @@ export async function seedSystemAdmin(
   return seedUser(prisma, null, label, StaffRole.SYSTEM_ADMIN);
 }
 
+/**
+ * Removes an account's Supabase identity, for fixtures that no cascade
+ * reaches — a SYSTEM_ADMIN above all, which has no restaurant to be
+ * torn down with.
+ *
+ * Takes the same FixtureUser shape seedSystemAdmin returns, so a spec's
+ * cleanup reads as the mirror of its setup.
+ */
+export async function teardownUsers(
+  prisma: PrismaClient,
+  users: Array<Pick<FixtureUser, 'id'>>,
+): Promise<void> {
+  const ids = users.map((user) => user.id);
+
+  if (ids.length === 0) {
+    return;
+  }
+
+  await prisma.user.deleteMany({ where: { id: { in: ids } } });
+  await deleteTestAuthUsers(ids);
+}
+
 export async function teardownTenant(
   prisma: PrismaClient,
   fixture: TenantFixture,
 ): Promise<void> {
+  // Collected *before* the restaurant goes, because deleting it cascades
+  // the user rows away and with them the only record of which identities
+  // this tenant owned.
+  //
+  // Nothing cascades into auth.users — it is a different schema, and
+  // deliberately has no foreign key pointing at it (see schema.prisma).
+  // Without this, every run would leave one identity per fixture user
+  // behind in the test project, for ever.
+  const owned = await prisma.user.findMany({
+    where: { restaurantId: fixture.restaurant.id },
+    select: { id: true },
+  });
   // Order items have to go first, by hand. Deleting the restaurant
   // cascades down two paths that meet at OrderItem — restaurant -> orders
   // -> order_items (Cascade), and restaurant -> menu_items, where
@@ -251,4 +325,9 @@ export async function teardownTenant(
   // The rest cascades from here — tables, users (including any added
   // later via seedAdditionalUser), categories, menu items, server calls.
   await prisma.restaurant.delete({ where: { id: fixture.restaurant.id } });
+
+  // Identities last: if the restaurant delete throws, the fixture is
+  // still intact and re-runnable, whereas identities deleted first would
+  // leave user rows that can never authenticate again.
+  await deleteTestAuthUsers(owned.map((user) => user.id));
 }

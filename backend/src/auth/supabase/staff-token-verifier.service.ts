@@ -1,6 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { createRemoteJWKSet, decodeJwt, jwtVerify } from 'jose';
+import { createRemoteJWKSet, decodeJwt, errors, jwtVerify } from 'jose';
 import { AppConfig } from '../../config/configuration';
 import {
   ImpersonationTokenService,
@@ -52,7 +52,16 @@ export class InvalidStaffTokenError extends Error {
  */
 const JWKS_CACHE_MS = 10 * 60_000;
 const JWKS_COOLDOWN_MS = 30_000;
-const JWKS_TIMEOUT_MS = 5_000;
+
+/**
+ * Generous, because the cost of being wrong is asymmetric. Verification
+ * fails closed, so a fetch that takes marginally too long does not slow
+ * a request down — it rejects a legitimate session with a 401 that looks
+ * exactly like a bad token. Measured round trips to a Supabase project
+ * from a developer machine sit in the seconds, so a tight timeout here
+ * turns ordinary latency into a spurious sign-out.
+ */
+const JWKS_TIMEOUT_MS = 15_000;
 
 /**
  * The single place a staff token is checked, for REST and for the
@@ -90,9 +99,10 @@ const JWKS_TIMEOUT_MS = 5_000;
  * catch it.
  */
 @Injectable()
-export class StaffTokenVerifier {
+export class StaffTokenVerifier implements OnModuleInit {
   private readonly logger = new Logger(StaffTokenVerifier.name);
   private readonly jwks: ReturnType<typeof createRemoteJWKSet>;
+  private readonly jwksUrl: string;
   private readonly issuer: string;
   private readonly audience: string;
 
@@ -104,11 +114,52 @@ export class StaffTokenVerifier {
     this.issuer = supabase.issuer;
     this.audience = supabase.audience;
 
+    this.jwksUrl = supabase.jwksUrl;
     this.jwks = createRemoteJWKSet(new URL(supabase.jwksUrl), {
       cacheMaxAge: JWKS_CACHE_MS,
       cooldownDuration: JWKS_COOLDOWN_MS,
       timeoutDuration: JWKS_TIMEOUT_MS,
     });
+  }
+
+  /**
+   * Fetches the key set at boot so no user request ever pays for it.
+   *
+   * `createRemoteJWKSet` is lazy: without this, the *first* authenticated
+   * request after every deploy triggers the fetch and waits on it. That
+   * is not merely slow — verification fails closed, so a cold fetch that
+   * runs long rejects a perfectly good session with a 401
+   * indistinguishable from a bad token. It showed up in the e2e suite as
+   * exactly one failing test per run, always whichever happened to
+   * present a token first, which is about as misleading as a symptom
+   * gets.
+   *
+   * Warming it makes the cost a boot cost, paid once, before traffic.
+   *
+   * A failure here is logged, not thrown. The key set is re-fetched
+   * lazily on first use anyway, so a Supabase blip during startup should
+   * not stop the process from booting — and the request path is still
+   * fail-closed, so nothing is let through in the meantime.
+   */
+  async onModuleInit(): Promise<void> {
+    try {
+      // Any header shaped like a real one will do; the point is the
+      // fetch, not the lookup. A `kid` nobody published resolves to "no
+      // matching key" *after* the key set has been retrieved and cached,
+      // which is exactly the state we want to be in.
+      await this.jwks({ alg: 'ES256' }, { payload: '', signature: '' });
+      this.logger.log(`Supabase signing keys loaded from ${this.jwksUrl}`);
+    } catch (error) {
+      if (error instanceof errors.JWKSNoMatchingKey) {
+        this.logger.log(`Supabase signing keys loaded from ${this.jwksUrl}`);
+        return;
+      }
+
+      this.logger.warn(
+        `Could not preload Supabase signing keys (${error instanceof Error ? error.message : String(error)}). ` +
+          'They will be fetched on the first authenticated request; expect that one to be slow.',
+      );
+    }
   }
 
   async verify(token: string): Promise<VerifiedStaffToken> {

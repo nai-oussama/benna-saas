@@ -34,10 +34,6 @@ export interface AppConfig {
     ttlMs: number;
     limit: number;
   };
-  jwt: {
-    secret: string;
-    expiresIn: string;
-  };
   /**
    * Supabase Auth — where staff identities and passwords actually live.
    *
@@ -236,10 +232,6 @@ export default (): AppConfig => ({
   throttle: {
     ttlMs: parseInt(process.env.THROTTLE_TTL_MS ?? '60000', 10),
     limit: parseInt(process.env.THROTTLE_LIMIT ?? '100', 10),
-  },
-  jwt: {
-    secret: process.env.JWT_SECRET ?? '',
-    expiresIn: process.env.JWT_EXPIRES_IN ?? '12h',
   },
   supabase: supabaseConfig(),
   impersonation: {

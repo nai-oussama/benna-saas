@@ -98,29 +98,15 @@ export const envValidationSchema = Joi.object({
   THROTTLE_TTL_MS: Joi.number().default(60000),
   THROTTLE_LIMIT: Joi.number().default(100),
 
-  // Staff auth (JWT). No default for the secret — a missing secret must
-  // fail startup, never silently fall back to something guessable.
+  // NOTE: JWT_SECRET and JWT_EXPIRES_IN are gone. This API no longer
+  // signs ordinary session tokens — Supabase issues them and they are
+  // verified against its published keys. Leaving a required variable
+  // that nothing reads would be worse than useless: it would keep
+  // implying that rotating it does something.
   //
-  // Length is necessary but nowhere near sufficient: this key forges
-  // any staff session in any restaurant, so in a deployed environment
-  // it must also not be the placeholder that ships in .env.example. A
-  // deployment made by copying that file and filling in DATABASE_URL is
-  // the single most likely way this app would ever run on a signing key
-  // that is public knowledge, and until now it booted cleanly.
-  JWT_SECRET: Joi.string()
-    .min(32)
-    .required()
-    .when('NODE_ENV', {
-      is: Joi.valid(...DEPLOYED_ENVS),
-      then: Joi.string().custom(strongSecret('JWT_SECRET')),
-    })
-    .messages({
-      'any.required': 'JWT_SECRET is required (use a long, random value)',
-      'string.min': 'JWT_SECRET must be at least 32 characters',
-    }),
-  // A staff shift-length default, not a security-critical value — MVP
-  // uses a single access token, no refresh token flow.
-  JWT_EXPIRES_IN: Joi.string().default('12h'),
+  // The two secrets below used to be validated as "must differ from
+  // JWT_SECRET". They are now validated against each other, which is
+  // the check that still means something.
 
   // ---- Supabase Auth ----
   // Where staff identities live. The URL is the project origin copied
@@ -161,7 +147,7 @@ export const envValidationSchema = Joi.object({
   IMPERSONATION_TOKEN_SECRET: Joi.string()
     .min(32)
     .required()
-    .invalid(Joi.ref('JWT_SECRET'), Joi.ref('CUSTOMER_SESSION_SECRET'))
+    .invalid(Joi.ref('CUSTOMER_SESSION_SECRET'))
     .when('NODE_ENV', {
       is: Joi.valid(...DEPLOYED_ENVS),
       then: Joi.string().custom(strongSecret('IMPERSONATION_TOKEN_SECRET')),
@@ -171,29 +157,28 @@ export const envValidationSchema = Joi.object({
         'IMPERSONATION_TOKEN_SECRET is required (use a long, random value)',
       'string.min': 'IMPERSONATION_TOKEN_SECRET must be at least 32 characters',
       'any.invalid':
-        'IMPERSONATION_TOKEN_SECRET must differ from JWT_SECRET and ' +
-        'CUSTOMER_SESSION_SECRET — each is a separate trust boundary.',
+        'IMPERSONATION_TOKEN_SECRET must differ from CUSTOMER_SESSION_SECRET ' +
+        '— borrowed staff authority and anonymous customer sessions are ' +
+        'separate trust boundaries.',
     }),
   // An Owner opens one of these to check what a role can see, not to
   // work a service in it. Unrefreshable by construction (no Supabase
   // refresh token exists for it), so this is a hard ceiling.
   IMPERSONATION_EXPIRES_IN: Joi.string().default('1h'),
 
-  // Customer session (QR scan). Deliberately a separate secret from
-  // JWT_SECRET — staff auth and anonymous customer sessions are different
-  // trust boundaries and should be rotatable independently.
+  // Customer session (QR scan). Deliberately a separate secret from the
+  // impersonation one — anonymous customer sessions and borrowed staff
+  // authority are different trust boundaries and should be rotatable
+  // independently.
   //
-  // `invalid(Joi.ref('JWT_SECRET'))` is the part that enforces the
-  // "different secret" the comment above has always asserted. Reusing
-  // one key across both would collapse two trust boundaries into one:
-  // a staff token would verify as a customer session, and its payload
-  // carries no `sessionId` — which Prisma reads as "no filter at all",
-  // turning "my cart" and "my orders" into everyone's. Cheap to state
-  // here, and impossible to get wrong afterwards.
+  // Reusing one key across both would collapse those boundaries: an
+  // impersonation token would verify as a customer session, and its
+  // payload carries no `sessionId` — which Prisma reads as "no filter
+  // at all", turning "my cart" and "my orders" into everyone's.
   CUSTOMER_SESSION_SECRET: Joi.string()
     .min(32)
     .required()
-    .invalid(Joi.ref('JWT_SECRET'))
+    .invalid(Joi.ref('IMPERSONATION_TOKEN_SECRET'))
     .when('NODE_ENV', {
       is: Joi.valid(...DEPLOYED_ENVS),
       then: Joi.string().custom(strongSecret('CUSTOMER_SESSION_SECRET')),
@@ -203,8 +188,8 @@ export const envValidationSchema = Joi.object({
         'CUSTOMER_SESSION_SECRET is required (use a long, random value)',
       'string.min': 'CUSTOMER_SESSION_SECRET must be at least 32 characters',
       'any.invalid':
-        'CUSTOMER_SESSION_SECRET must differ from JWT_SECRET — staff auth ' +
-        'and customer sessions are separate trust boundaries.',
+        'CUSTOMER_SESSION_SECRET must differ from IMPERSONATION_TOKEN_SECRET ' +
+        '— customer sessions and staff authority are separate trust boundaries.',
     }),
   // Seconds, not a duration string — used directly as both the JWT
   // `expiresIn` and the cookie `maxAge` (ms = this * 1000). Default 4h:
