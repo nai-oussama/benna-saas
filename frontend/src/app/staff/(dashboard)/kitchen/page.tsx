@@ -27,7 +27,7 @@ const COLUMNS: { status: OrderStatus; label: string; nextStatus?: OrderStatus; a
 ];
 
 export default function KitchenDashboardPage() {
-  const { token } = useAuth();
+  const { token, getAccessToken } = useAuth();
   const restaurantId = useStaffRestaurantId();
 
   const fetchQueue = useCallback(
@@ -65,13 +65,32 @@ export default function KitchenDashboardPage() {
     const socket = createSocket();
     socket.connect();
 
-    function subscribe() {
-      socket.emit("kitchen:subscribe", { restaurantId, token });
+    // Read fresh at emit time, never closed over.
+    //
+    // This is the one place a stale token genuinely breaks something.
+    // The gateway authorizes a subscribe *once* and then streams
+    // indefinitely, so presenting an expired token here does not produce
+    // an error the user would notice — it produces a board that connects,
+    // looks healthy, and silently never updates.
+    //
+    // It used to be safe to capture `token` in this closure because a
+    // staff token lasted twelve hours. A Supabase access token lasts one,
+    // and is replaced in the background, so the value captured when this
+    // effect ran is routinely not the value that is valid when the socket
+    // reconnects hours later.
+    async function subscribe() {
+      const fresh = await getAccessToken();
+
+      if (!fresh) {
+        return;
+      }
+
+      socket.emit("kitchen:subscribe", { restaurantId, token: fresh });
     }
 
     socket.on("connect", () => {
       setIsConnected(true);
-      subscribe();
+      void subscribe();
     });
     socket.on("disconnect", () => setIsConnected(false));
     // Re-fetches current state via REST on (re)subscribe rather than
@@ -88,7 +107,7 @@ export default function KitchenDashboardPage() {
     return () => {
       socket.disconnect();
     };
-  }, [restaurantId, token]);
+  }, [restaurantId, token, getAccessToken]);
 
   async function handleAdvance(order: Order, nextStatus: OrderStatus) {
     if (!token) return;

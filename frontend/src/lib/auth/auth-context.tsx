@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { ApiError } from "@/lib/api/client";
@@ -14,30 +15,52 @@ import {
   type RegisterInput,
   type RegistrationResult,
 } from "@/lib/api/auth";
+import { getSupabaseClient } from "@/lib/supabase/client";
 import type { LoginResult, SafeUser } from "@/lib/api/types";
 
-const STORAGE_KEY = "restaurant_saas.staff_auth";
-
 /**
- * Where an Owner's own session is parked while they're signed in as one
- * of their staff. Separate key, so "return to my account" is a restore
- * rather than a second sign-in — an Owner checking the kitchen view
- * shouldn't have to retype their password to get back out.
+ * Where a borrowed "sign in as" session lives.
  *
- * The borrowed session is the one under STORAGE_KEY, i.e. the one every
- * API call already uses; nothing else in the app needs to know.
+ * Only impersonation is stored by this app now. An ordinary session is
+ * the Supabase client's business — it persists and refreshes it under
+ * its own key — and duplicating it here would create a second copy that
+ * could disagree with the first.
+ *
+ * An impersonation token is different in kind: it is signed by our API,
+ * not by Supabase, so the Supabase client knows nothing about it and
+ * cannot refresh it. That is deliberate (see ImpersonationTokenService)
+ * and it is why this one has to be kept by hand.
  */
-const IMPERSONATOR_STORAGE_KEY = "restaurant_saas.staff_auth.impersonator";
+const IMPERSONATION_STORAGE_KEY = "restaurant_saas.staff_impersonation";
 
-interface StoredAuth {
+interface StoredImpersonation {
   accessToken: string;
   user: SafeUser;
 }
 
 interface AuthContextValue {
   user: SafeUser | null;
+  /**
+   * The bearer token for API calls, exposed synchronously so that every
+   * existing call site keeps working unchanged. Kept current by the
+   * Supabase auth listener, which fires on every refresh.
+   *
+   * For the WebSocket, use `getAccessToken()` instead — see below.
+   */
   token: string | null;
-  /** True until the initial localStorage read + /auth/me revalidation finishes. */
+  /**
+   * The freshest possible token, read straight from the Supabase client.
+   *
+   * `token` above is React state, so it is at most one render behind a
+   * background refresh. For a REST call that does not matter: the
+   * previous token is still valid until its own expiry, so a slightly
+   * stale one succeeds. For a socket subscribe it matters a great deal
+   * — the gateway authorizes once, at subscribe time, and then streams
+   * indefinitely, so presenting an expired token there means a board
+   * that connects and silently receives nothing.
+   */
+  getAccessToken: () => Promise<string | null>;
+  /** True until the initial session read + /auth/me revalidation finishes. */
   isLoading: boolean;
   /** The Owner behind a "sign in as" session, or null in an ordinary
    * one. Drives the banner, and its presence is what makes
@@ -47,13 +70,12 @@ interface AuthContextValue {
   /** Creates the account and returns what the backend will say about
    * it. Starts no session — verification is mandatory. */
   register: (input: RegisterInput) => Promise<RegistrationResult>;
-  /** Signs in with a token obtained somewhere other than the login form
-   * — today, the one handed back by redeeming a password-reset link. */
-  adoptSession: (result: LoginResult) => SafeUser;
-  /** Adopts a token minted by the impersonate endpoint, parking the
-   * current session so it can be returned to. */
+  /** Adopts a session returned by the API — today, the one handed back
+   * by completing a password reset. */
+  adoptSession: (result: LoginResult) => Promise<SafeUser>;
+  /** Adopts a token minted by the impersonate endpoint. */
   startImpersonating: (result: LoginResult) => SafeUser;
-  /** Restores the parked session. No-op when not impersonating. */
+  /** Drops the borrowed session. No-op when not impersonating. */
   stopImpersonating: () => SafeUser | null;
   /** Re-reads the current user from the API — after verifying an email,
    * say, so the banner clears without a reload. */
@@ -63,197 +85,325 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
-function readStored(key: string): StoredAuth | null {
+function readImpersonation(): StoredImpersonation | null {
   try {
-    const raw = window.localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as StoredAuth) : null;
+    const raw = window.localStorage.getItem(IMPERSONATION_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as StoredImpersonation) : null;
   } catch {
     return null;
   }
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
-  const [user, setUser] = useState<SafeUser | null>(null);
-  const [token, setToken] = useState<string | null>(null);
-  const [impersonator, setImpersonator] = useState<StoredAuth | null>(null);
+  const supabase = getSupabaseClient();
+
+  // The ordinary session: the token comes from Supabase, the user from
+  // our API. Kept apart because they are refreshed by different things.
+  const [supabaseToken, setSupabaseToken] = useState<string | null>(null);
+  const [supabaseUser, setSupabaseUser] = useState<SafeUser | null>(null);
+  const [impersonation, setImpersonation] =
+    useState<StoredImpersonation | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  const persistSession = useCallback((result: LoginResult) => {
-    window.localStorage.setItem(
-      STORAGE_KEY,
-      JSON.stringify({ accessToken: result.accessToken, user: result.user }),
-    );
-    setToken(result.accessToken);
-    setUser(result.user);
-    return result.user;
-  }, []);
+  /**
+   * The impersonation overlay.
+   *
+   * When it is set, it *shadows* the Supabase session rather than
+   * replacing it — the Owner's own session stays live in the Supabase
+   * client the whole time, quietly refreshing. That is what makes
+   * "return to my account" a matter of dropping the overlay rather than
+   * restoring a parked copy, and it removes the old failure mode where
+   * an expired borrowed token could strand an Owner at the login screen
+   * with their real session sitting unused in another localStorage key.
+   */
+  const effectiveToken = impersonation?.accessToken ?? supabaseToken;
+  const effectiveUser = impersonation?.user ?? supabaseUser;
 
-  const clearSession = useCallback(() => {
-    window.localStorage.removeItem(STORAGE_KEY);
-    window.localStorage.removeItem(IMPERSONATOR_STORAGE_KEY);
-    setToken(null);
-    setUser(null);
-    setImpersonator(null);
-  }, []);
-
-  const restoreImpersonator = useCallback(
-    (parked: StoredAuth) => {
-      window.localStorage.removeItem(IMPERSONATOR_STORAGE_KEY);
-      setImpersonator(null);
-      return persistSession({
-        accessToken: parked.accessToken,
-        user: parked.user,
-      });
-    },
-    [persistSession],
-  );
+  // Read inside callbacks that must not be re-created when the token
+  // changes — see logout and refreshUser, which would otherwise get a
+  // new identity on every background refresh and re-run every effect
+  // that depends on them.
+  //
+  // Updated in an effect rather than during render: a ref written while
+  // rendering is a side effect in the render phase, which React may
+  // discard or replay.
+  const tokenRef = useRef<string | null>(effectiveToken);
 
   useEffect(() => {
-    const stored = readStored(STORAGE_KEY);
-    if (!stored) {
-      // Reading localStorage is why this needs to be an effect at all —
-      // it doesn't exist during SSR, so isLoading must start true on
-      // both server and client to keep hydration consistent (a lazy
-      // useState initializer would read localStorage during the server
-      // render too and mismatch). This branch simply has nothing async
-      // left to do once that read comes back empty.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setIsLoading(false);
-      return;
+    tokenRef.current = effectiveToken;
+  }, [effectiveToken]);
+
+  /**
+   * Subscribes to the Supabase session for the life of the provider.
+   *
+   * `onAuthStateChange` fires on the initial read, on sign-in, on every
+   * background token refresh, and on sign-out — so this one listener
+   * keeps `token` current without anything else having to poll or
+   * remember to update it. It also fires after the client picks a
+   * session out of a redirect URL, which is what the confirmation and
+   * password-reset pages depend on.
+   */
+  useEffect(() => {
+    let active = true;
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) {
+        return;
+      }
+
+      setSupabaseToken(session?.access_token ?? null);
+
+      // Signed out at the Supabase level: drop everything, including a
+      // borrowed session, which has no meaning without the Owner's.
+      if (!session) {
+        setSupabaseUser(null);
+        window.localStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+        setImpersonation(null);
+      }
+    });
+
+    return () => {
+      active = false;
+      subscription.unsubscribe();
+    };
+  }, [supabase]);
+
+  /**
+   * The initial load: find out whether there is a session, and if so who
+   * it belongs to.
+   *
+   * Revalidated against the API rather than trusting anything cached —
+   * a deleted or deactivated staff account, or one whose sessions were
+   * revoked, must lose access on the next load rather than eventually.
+   */
+  useEffect(() => {
+    let active = true;
+
+    async function restore() {
+      const stored = readImpersonation();
+
+      if (stored) {
+        setImpersonation(stored);
+      }
+
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (!active) {
+        return;
+      }
+
+      if (!session) {
+        // No Supabase session means no Owner behind a borrowed one
+        // either, so a stored impersonation is orphaned.
+        window.localStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+        setImpersonation(null);
+        setIsLoading(false);
+        return;
+      }
+
+      setSupabaseToken(session.access_token);
+
+      try {
+        setSupabaseUser(await authApi.me(session.access_token));
+      } catch (error) {
+        // Anything but a 401 is a transient failure — a flaky network,
+        // a backend restart — and signing someone out over it would be
+        // worse than showing a stale name for one navigation.
+        if (error instanceof ApiError && error.statusCode === 401) {
+          await supabase.auth.signOut();
+        }
+      }
+
+      // Validate the borrowed session too, if there is one. It expires
+      // in an hour and cannot be refreshed, so a stale one is the
+      // expected case rather than an unusual one — and dropping it
+      // silently returns the Owner to their own account, which is
+      // exactly where they wanted to end up.
+      if (stored && active) {
+        try {
+          await authApi.me(stored.accessToken);
+        } catch {
+          window.localStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+          setImpersonation(null);
+        }
+      }
+
+      if (active) {
+        setIsLoading(false);
+      }
     }
 
-    // Revalidate against the server rather than trusting the cached user
-    // indefinitely — a deleted/deactivated staff account or an expired
-    // token must lose access on the next load, not just eventually.
-    const parked = readStored(IMPERSONATOR_STORAGE_KEY);
-    setToken(stored.accessToken);
-    setUser(stored.user);
-    setImpersonator(parked);
+    void restore();
 
-    authApi
-      .me(stored.accessToken)
-      .then((freshUser) => {
-        setUser(freshUser);
-      })
-      .catch((error) => {
-        if (!(error instanceof ApiError) || error.statusCode !== 401) {
-          return;
-        }
+    return () => {
+      active = false;
+    };
+  }, [supabase]);
 
-        // A "sign in as" token expires after an hour, well inside a
-        // shift. Dropping the Owner at the login screen for that would
-        // punish them for looking at the kitchen view, so fall back to
-        // their own session — which is sitting right here — instead.
-        if (parked) {
-          restoreImpersonator(parked);
-          return;
-        }
+  /**
+   * Hands a session from our API to the Supabase client, which then owns
+   * persisting and refreshing it.
+   *
+   * Sign-in goes through our API rather than `signInWithPassword` here,
+   * so that the per-account throttle, the audit log and the
+   * EmailNotVerified error code all still apply — but what comes back
+   * is a genuine Supabase session, and from this point on the client
+   * keeps it alive with no further help.
+   */
+  const adoptSession = useCallback(
+    async (result: LoginResult) => {
+      if (result.refreshToken) {
+        await supabase.auth.setSession({
+          access_token: result.accessToken,
+          refresh_token: result.refreshToken,
+        });
+      }
 
-        clearSession();
-      })
-      .finally(() => setIsLoading(false));
-  }, [clearSession, restoreImpersonator]);
+      setSupabaseToken(result.accessToken);
+      setSupabaseUser(result.user);
+
+      return result.user;
+    },
+    [supabase],
+  );
 
   const login = useCallback(
     async (email: string, password: string) =>
-      persistSession(await authApi.login(email, password)),
-    [persistSession],
+      adoptSession(await authApi.login(email, password)),
+    [adoptSession],
   );
 
   // Registration deliberately does *not* start a session: the new
-  // account is unverified and cannot reach anything until the emailed
-  // link is clicked, so there is nothing to persist. The caller shows a
-  // "check your inbox" screen instead of navigating to the dashboard.
+  // account is unconfirmed and Supabase will not open one until the
+  // emailed link is clicked. The caller shows a "check your inbox"
+  // screen instead of navigating to the dashboard.
   const register = useCallback(
     (input: RegisterInput) => authApi.register(input),
     [],
   );
 
-  const startImpersonating = useCallback(
-    (result: LoginResult) => {
-      const current = readStored(STORAGE_KEY);
+  const startImpersonating = useCallback((result: LoginResult) => {
+    const stored: StoredImpersonation = {
+      accessToken: result.accessToken,
+      user: result.user,
+    };
 
-      // Park the caller's own session first, so a failure between the
-      // two writes leaves them impersonating with a way back rather than
-      // stranded in a borrowed account.
-      if (current) {
-        window.localStorage.setItem(
-          IMPERSONATOR_STORAGE_KEY,
-          JSON.stringify(current),
-        );
-        setImpersonator(current);
-      }
+    window.localStorage.setItem(
+      IMPERSONATION_STORAGE_KEY,
+      JSON.stringify(stored),
+    );
+    setImpersonation(stored);
 
-      return persistSession(result);
-    },
-    [persistSession],
-  );
+    return result.user;
+  }, []);
 
   const stopImpersonating = useCallback(() => {
-    const parked = readStored(IMPERSONATOR_STORAGE_KEY);
-    return parked ? restoreImpersonator(parked) : null;
-  }, [restoreImpersonator]);
+    window.localStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+    setImpersonation(null);
+
+    // The Owner's own session was never touched, so returning to it is
+    // just a matter of no longer shadowing it.
+    return supabaseUser;
+  }, [supabaseUser]);
 
   const refreshUser = useCallback(async () => {
-    if (!token) {
+    const current = tokenRef.current;
+
+    if (!current) {
       return;
     }
 
     try {
-      setUser(await authApi.me(token));
+      const fresh = await authApi.me(current);
+
+      if (impersonation) {
+        setImpersonation((previous) =>
+          previous ? { ...previous, user: fresh } : previous,
+        );
+      } else {
+        setSupabaseUser(fresh);
+      }
     } catch {
       // A refresh is a convenience — the banner staying up for one more
       // navigation is not worth signing anybody out over. A genuinely
       // dead token is caught by the next real request either way.
     }
-  }, [token]);
+  }, [impersonation]);
+
+  const getAccessToken = useCallback(async () => {
+    // A borrowed session is never refreshed, so the stored token is
+    // always the current one — and asking Supabase would return the
+    // Owner's token instead, which is the wrong identity entirely.
+    if (impersonation) {
+      return impersonation.accessToken;
+    }
+
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    return session?.access_token ?? null;
+  }, [impersonation, supabase]);
 
   const logout = useCallback(() => {
     // Fire-and-forget, and local state is cleared either way.
     //
     // The server call is what actually ends the session — without it,
     // "sign out" only makes this browser forget a token that keeps
-    // working elsewhere for the rest of its twelve hours. But it must
-    // not be able to *prevent* signing out: an expired token, a dropped
-    // connection or an offline laptop would otherwise strand someone in
-    // a session they have asked to leave. So the local clear is
-    // unconditional and the revocation is best-effort.
+    // working elsewhere until it expires. But it must not be able to
+    // *prevent* signing out: an expired token, a dropped connection or
+    // an offline laptop would otherwise strand someone in a session
+    // they have asked to leave. So the local clear is unconditional and
+    // the revocation is best-effort.
     //
     // A borrowed "sign in as" session is refused by the API (it would
     // sign the real employee out); the banner's "return to my account"
     // is the exit for that, and the 403 here is harmless.
-    const current = token;
+    const current = tokenRef.current;
+
     if (current) {
       void authApi.logout(current).catch(() => {
         // Nothing useful to say or do — see above.
       });
     }
 
-    clearSession();
-  }, [clearSession, token]);
+    window.localStorage.removeItem(IMPERSONATION_STORAGE_KEY);
+    setImpersonation(null);
+
+    // Clears the Supabase client's own stored session and fires the
+    // listener above, which nulls the rest of the state.
+    void supabase.auth.signOut();
+  }, [supabase]);
 
   const value = useMemo(
     () => ({
-      user,
-      token,
+      user: effectiveUser,
+      token: effectiveToken,
+      getAccessToken,
       isLoading,
-      impersonator: impersonator?.user ?? null,
+      impersonator: impersonation ? supabaseUser : null,
       login,
       register,
-      adoptSession: persistSession,
+      adoptSession,
       startImpersonating,
       stopImpersonating,
       refreshUser,
       logout,
     }),
     [
-      user,
-      token,
+      effectiveUser,
+      effectiveToken,
+      getAccessToken,
       isLoading,
-      impersonator,
+      impersonation,
+      supabaseUser,
       login,
       register,
-      persistSession,
+      adoptSession,
       startImpersonating,
       stopImpersonating,
       refreshUser,

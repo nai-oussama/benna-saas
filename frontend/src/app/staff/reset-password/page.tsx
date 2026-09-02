@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -13,23 +13,99 @@ import { AuthPageShell } from "@/components/staff/auth-page-shell";
 import { authApi } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/client";
 import { useAuth } from "@/lib/auth/auth-context";
+import { getSupabaseClient } from "@/lib/supabase/client";
 
 const MIN_PASSWORD_LENGTH = 8;
 
+/**
+ * Where Supabase sends a browser holding a recovery link.
+ *
+ * No token is read from the URL any more. Supabase's link goes to
+ * Supabase, which verifies it and redirects here having already
+ * established a session — a narrow one, but a real one. That session is
+ * the proof of mailbox control, and it travels to the API in the
+ * Authorization header like any other, so the only thing this form
+ * still has to collect is the new password.
+ *
+ * The session is what gates the form: without one, there is nothing to
+ * authorize the change and the user is sent back to request a fresh
+ * link.
+ */
+type RecoveryState =
+  | { status: "checking" }
+  | { status: "ready"; accessToken: string }
+  | { status: "unauthorized"; reason: string };
+
+/**
+ * Supabase reports a dead recovery link in the URL fragment rather than
+ * the query string, so `useSearchParams` cannot see it.
+ */
+function readFragmentError(): string | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+
+  const fragment = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+  const error = fragment.get("error_description") ?? fragment.get("error");
+
+  return error ? error.replace(/\+/g, " ") : null;
+}
+
 function ResetPasswordForm() {
-  const token = useSearchParams().get("token");
   const { adoptSession } = useAuth();
   const router = useRouter();
 
+  const [recovery, setRecovery] = useState<RecoveryState>({
+    status: "checking",
+  });
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
+  useEffect(() => {
+    let active = true;
+
+    async function resolve() {
+      // Read before awaiting, so the Supabase client has the smallest
+      // possible chance to have already consumed and stripped the
+      // fragment.
+      const linkError = readFragmentError();
+
+      // Asked of the client rather than read from the URL, because the
+      // client consumes the fragment on load and establishes the session
+      // from it.
+      const {
+        data: { session },
+      } = await getSupabaseClient().auth.getSession();
+
+      if (!active) {
+        return;
+      }
+
+      if (session) {
+        setRecovery({ status: "ready", accessToken: session.access_token });
+        return;
+      }
+
+      setRecovery({
+        status: "unauthorized",
+        reason:
+          linkError ?? "This reset link has expired or has already been used.",
+      });
+    }
+
+    void resolve();
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
 
-    if (!token) {
+    if (recovery.status !== "ready") {
       return;
     }
 
@@ -44,9 +120,13 @@ function ResetPasswordForm() {
     setIsSubmitting(true);
 
     try {
-      // Redeeming the link signs the account straight in — no second trip
-      // through the login form with a password set ten seconds ago.
-      adoptSession(await authApi.resetPassword(token, password));
+      // The API sets the password, revokes every existing session, then
+      // signs the account back in — so what comes back is a session
+      // minted *after* the revocation, and this browser is the only one
+      // left holding a working one.
+      await adoptSession(
+        await authApi.resetPassword(password, recovery.accessToken),
+      );
       toast.success("Password updated");
       router.replace("/staff");
     } catch (err) {
@@ -59,15 +139,23 @@ function ResetPasswordForm() {
     }
   }
 
-  // Mail clients that wrap long URLs are the usual cause, so the message
-  // says so rather than implying the link was tampered with.
-  if (!token) {
+  if (recovery.status === "checking") {
     return (
-      <AuthPageShell title="This link is incomplete">
+      <AuthPageShell title="Set a new password">
+        <div className="flex items-center gap-2.5 text-sm text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          Checking your link…
+        </div>
+      </AuthPageShell>
+    );
+  }
+
+  if (recovery.status === "unauthorized") {
+    return (
+      <AuthPageShell title="This link can't be used">
         <p className="text-sm text-muted-foreground">
-          The address is missing its reset token. Try opening the link from
-          your email again — some mail apps break long links across lines —
-          or request a fresh one.
+          {recovery.reason} Reset links work once and expire after an hour —
+          request a fresh one and open it from your email.
         </p>
         <Button
           nativeButton={false}

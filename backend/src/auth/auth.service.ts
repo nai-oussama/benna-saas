@@ -120,6 +120,29 @@ export class AuthService {
       throw new UnauthorizedException('Invalid email or password');
     }
 
+    // Bring our copy of "is this address confirmed?" up to date before
+    // the gate reads it.
+    //
+    // This is what completes the sign-up loop. An Owner registers,
+    // clicks the link in Supabase's confirmation email, and Supabase
+    // marks the address confirmed — in *its* records. Nothing has told
+    // this database, so `emailVerifiedAt` is still null and the check
+    // below would refuse them for ever, on an account they have just
+    // proved they own.
+    //
+    // Taken from `session.user`, which is what the Auth API returned to
+    // this server, and never from the access token: the JWT has no
+    // `email_confirmed_at` claim at all, and the `user_metadata.
+    // email_verified` flag it does carry is writable by the end user
+    // (`supabase.auth.updateUser({ data })`) — so trusting it would let
+    // anyone with a session stamp themselves verified.
+    const confirmedAt = session.user.email_confirmed_at;
+
+    if (!user.emailVerifiedAt && confirmedAt) {
+      await this.usersService.markEmailVerified(user.id);
+      user.emailVerifiedAt = new Date(confirmedAt);
+    }
+
     // Supabase already refuses to open a session for an unconfirmed
     // address, so this is the backstop rather than the mechanism — the
     // same relationship EmailVerifiedGuard has to it.

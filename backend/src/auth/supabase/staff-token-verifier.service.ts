@@ -25,13 +25,24 @@ export interface VerifiedStaffToken {
   act: string | null;
   /** Issued-at in seconds, checked against the session cutoffs. */
   issuedAtSeconds: number | undefined;
-  /**
-   * When Supabase recorded the address as confirmed, if the token says.
-   * Used only to keep `public.users.emailVerifiedAt` in step; the guard
-   * still reads the database column, not this.
-   */
-  emailConfirmedAt: Date | null;
 }
+
+/**
+ * Note what is deliberately **not** here: anything about whether the
+ * address is confirmed.
+ *
+ * A Supabase access token does not carry `email_confirmed_at` — that
+ * lives on the user object the Auth API returns, not in the JWT. What
+ * the token does carry is `user_metadata.email_verified`, and reading
+ * it would be a privilege-escalation hole: `user_metadata` is writable
+ * by the end user via `supabase.auth.updateUser({ data })`, so anyone
+ * with a session could stamp themselves verified and walk straight
+ * through EmailVerifiedGuard.
+ *
+ * So confirmation is synced from the authoritative source instead —
+ * the `session.user.email_confirmed_at` that Supabase returns to *this
+ * server* on sign-in, which no client can touch. See AuthService.login.
+ */
 
 /** Every rejection, indistinguishable to the caller. */
 export class InvalidStaffTokenError extends Error {
@@ -196,10 +207,6 @@ export class StaffTokenVerifier implements OnModuleInit {
         sub: claims.sub,
         act: claims.act,
         issuedAtSeconds: claims.iat,
-        // An impersonation token says nothing about a mailbox, and
-        // shouldn't: the borrowed account's own row is what the
-        // verification gate reads.
-        emailConfirmedAt: null,
       };
     } catch (error) {
       throw new InvalidStaffTokenError(
@@ -227,7 +234,6 @@ export class StaffTokenVerifier implements OnModuleInit {
         // the single claim the audit trail depends on.
         act: null,
         issuedAtSeconds: payload.iat,
-        emailConfirmedAt: readEmailConfirmedAt(payload.email_confirmed_at),
       };
     } catch (error) {
       const reason =
@@ -243,15 +249,4 @@ export class StaffTokenVerifier implements OnModuleInit {
       throw new InvalidStaffTokenError(reason);
     }
   }
-}
-
-/** Supabase sends this as an ISO string, or omits it entirely. */
-function readEmailConfirmedAt(value: unknown): Date | null {
-  if (typeof value !== 'string') {
-    return null;
-  }
-
-  const parsed = new Date(value);
-
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }

@@ -1,49 +1,117 @@
 "use client";
 
-import { Suspense, useCallback } from "react";
+import { Suspense, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { CircleAlert, CircleCheckBig, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { AuthPageShell } from "@/components/staff/auth-page-shell";
-import { authApi } from "@/lib/api/auth";
-import { useAsync } from "@/lib/hooks/use-async";
+import { getSupabaseClient } from "@/lib/supabase/client";
 
 /**
- * Redeems the link from the sign-up email — the step that turns a
- * newly registered account into one that can actually be used.
+ * Where Supabase sends a browser after it confirms an address.
  *
- * Runs the moment the page opens rather than behind a "confirm" button:
- * the click in the email *was* the confirmation, and a second one only
- * adds a step that some people won't take. Safe to do on load even
- * though verifying now unlocks the account, because it unlocks it for
- * whoever holds the password, not for whoever opened this page — no
- * session is created here. A mail client prefetching the URL just means
- * the account is ready by the time the human arrives.
+ * The mechanics changed completely with the move to Supabase Auth, and
+ * this page got simpler for it. It used to redeem a token of ours by
+ * POSTing it to the API. Now the link in the email goes to *Supabase*,
+ * which verifies it, marks the address confirmed, and redirects here
+ * with a session in the URL fragment. Nothing is redeemed on this page
+ * at all — by the time it renders, the work is done.
+ *
+ * What it does instead is report the outcome, which is not quite
+ * nothing: Supabase signals failure by putting `error` and
+ * `error_description` in that same fragment (an expired link, a reused
+ * one), and a page that ignored them would cheerfully claim success for
+ * a link that had done nothing.
+ *
+ * The Supabase client picks the session out of the fragment on load
+ * (`detectSessionInUrl`) and strips it from the address bar, so the
+ * token never lingers in history or in a referrer.
  */
-function VerifyEmailResult() {
-  const token = useSearchParams().get("token");
+type VerificationState =
+  | { status: "pending" }
+  | { status: "confirmed"; email: string | null }
+  | { status: "failed"; reason: string };
 
-  const verify = useCallback(
-    () => (token ? authApi.verifyEmail(token) : Promise.resolve(null)),
-    [token],
-  );
-  const { data: user, error, isLoading } = useAsync(verify);
-
-  if (!token) {
-    return (
-      <AuthPageShell title="This link is incomplete">
-        <p className="text-sm text-muted-foreground">
-          The address is missing its verification token. Try opening the link
-          from your email again — some mail apps break long links across lines
-          — or ask for a fresh one from the sign-in page.
-        </p>
-        <SignInButton />
-      </AuthPageShell>
-    );
+/**
+ * Supabase puts both success and failure in the URL *fragment*, not the
+ * query string — `#access_token=…` or `#error=…&error_description=…`.
+ * `useSearchParams` cannot see a fragment, so it is parsed by hand.
+ *
+ * Read once, synchronously, before the Supabase client has a chance to
+ * clear it.
+ */
+function readFragment(): URLSearchParams {
+  if (typeof window === "undefined") {
+    return new URLSearchParams();
   }
 
-  if (isLoading) {
+  return new URLSearchParams(window.location.hash.replace(/^#/, ""));
+}
+
+function VerifyEmailResult() {
+  // Kept only to distinguish "arrived here from an email link" from
+  // "typed the URL in": Supabase adds `type=signup` to the redirect.
+  const searchParams = useSearchParams();
+  const [state, setState] = useState<VerificationState>({ status: "pending" });
+
+  useEffect(() => {
+    let active = true;
+
+    async function resolve() {
+      // Read before awaiting anything, so the Supabase client has the
+      // smallest possible chance to have already consumed and stripped
+      // the fragment.
+      const fragment = readFragment();
+      const linkError =
+        fragment.get("error_description") ?? fragment.get("error");
+      const hadToken =
+        fragment.has("access_token") || searchParams.has("type");
+
+      // Asked of the client rather than raced against it: a session
+      // present here means Supabase accepted the link.
+      const {
+        data: { session },
+      } = await getSupabaseClient().auth.getSession();
+
+      if (!active) {
+        return;
+      }
+
+      if (session) {
+        setState({ status: "confirmed", email: session.user.email ?? null });
+        return;
+      }
+
+      if (linkError) {
+        // URLSearchParams has already decoded this, `+` included.
+        setState({ status: "failed", reason: linkError });
+        return;
+      }
+
+      setState(
+        hadToken
+          ? {
+              status: "failed",
+              reason:
+                "This confirmation link could not be used. It may have expired or already been used.",
+            }
+          : {
+              status: "failed",
+              reason:
+                "This page is where a confirmation link lands. Open the link from your email to confirm your address.",
+            },
+      );
+    }
+
+    void resolve();
+
+    return () => {
+      active = false;
+    };
+  }, [searchParams]);
+
+  if (state.status === "pending") {
     return (
       <AuthPageShell title="Confirming your email">
         <div className="flex items-center gap-2.5 text-sm text-muted-foreground">
@@ -54,16 +122,16 @@ function VerifyEmailResult() {
     );
   }
 
-  if (error) {
+  if (state.status === "failed") {
     return (
       <AuthPageShell title="We couldn't confirm this link">
         <div className="flex flex-col gap-3">
           <CircleAlert className="size-8 text-destructive" />
-          <p className="text-sm text-muted-foreground">{error}</p>
+          <p className="text-sm text-muted-foreground">{state.reason}</p>
           <p className="text-xs text-muted-foreground">
-            Verification links last 24 hours and work once. Try signing in —
-            if the address still needs confirming, you&apos;ll be offered a
-            fresh link there.
+            Confirmation links expire and work once. Try signing in — if the
+            address still needs confirming, you&apos;ll be offered a fresh
+            link there.
           </p>
           <SignInButton />
         </div>
@@ -76,9 +144,9 @@ function VerifyEmailResult() {
       <div className="flex flex-col gap-3">
         <CircleCheckBig className="size-8 text-primary" />
         <p className="text-sm text-muted-foreground">
-          {user ? (
+          {state.email ? (
             <>
-              <span className="font-medium text-foreground">{user.email}</span>{" "}
+              <span className="font-medium text-foreground">{state.email}</span>{" "}
               is confirmed. Your account is ready — sign in to get started.
             </>
           ) : (
@@ -93,9 +161,14 @@ function VerifyEmailResult() {
 
 /**
  * Always points at the login page rather than straight into the
- * dashboard: this browser is whichever one opened the email, which
- * frequently isn't the one holding a session. RequireAuth would bounce
- * it to /staff/login anyway — better to say so than to flash a redirect.
+ * dashboard.
+ *
+ * There is a real session in the browser at this point, so going
+ * straight through would technically work — but signing in is what
+ * brings the confirmation across to our own records (see
+ * AuthService.login, which syncs `emailVerifiedAt` from Supabase on
+ * sign-in). Skipping it would land the user on a dashboard that then
+ * refused every request as unverified.
  */
 function SignInButton({ label = "Go to sign in" }: { label?: string }) {
   return (

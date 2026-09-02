@@ -57,8 +57,23 @@ export interface AuthenticatedUser extends SafeUser {
   impersonatedBy: string | null;
 }
 
+/**
+ * What a successful sign-in returns.
+ *
+ * `accessToken` keeps its name and its meaning — the bearer token for
+ * API calls — even though Supabase now issues it rather than our API.
+ * The two new fields are what let the browser keep a session alive past
+ * that token's much shorter life: it lasts an hour, where the old
+ * self-signed ones lasted twelve. Both are optional because an
+ * impersonation token has neither: a borrowed session is deliberately
+ * unrefreshable (see ImpersonationTokenService).
+ */
 export interface LoginResult {
   accessToken: string;
+  /** Absent on impersonation, which cannot be refreshed by design. */
+  refreshToken?: string;
+  /** Unix seconds, so a client can refresh before rather than after. */
+  expiresAt?: number;
   user: SafeUser;
 }
 

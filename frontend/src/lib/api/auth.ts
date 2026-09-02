@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { AuthenticatedUser, LoginResult, SafeUser } from "./types";
+import type { AuthenticatedUser, LoginResult } from "./types";
 
 export interface RegisterInput {
   restaurantName: string;
@@ -49,17 +49,18 @@ export const authApi = {
    */
   logout: (token: string) => api.post<void>("/auth/logout", undefined, token),
 
-  /** Redeems the link from the sign-up email. Public — the browser that
-   * opens the email needn't be the one holding the session. */
-  verifyEmail: (token: string) =>
-    api.post<SafeUser>("/auth/verify-email", { token }),
   /**
-   * Another copy of the verification email, by address.
+   * Another copy of the confirmation email, by address.
    *
    * Takes no token because the account asking has none — that is the
    * state it's trying to escape. Always resolves, even for an address
    * with no account or one already verified, so the UI must not report
    * anything but "if that address needs a link, it's on its way".
+   *
+   * There is no `verifyEmail` call any more. Supabase's confirmation
+   * link goes to Supabase, which confirms the address itself and
+   * redirects the browser back to /staff/verify-email with a session in
+   * the URL fragment — there is no token left for us to redeem.
    */
   resendVerification: (email: string) =>
     api.post<void>("/auth/resend-verification", { email }),
@@ -68,7 +69,15 @@ export const authApi = {
    * deliberately doesn't say which, so the UI must not either. */
   forgotPassword: (email: string) =>
     api.post<void>("/auth/forgot-password", { email }),
-  /** Redeems a reset link and signs in with the new password. */
-  resetPassword: (token: string, password: string) =>
-    api.post<LoginResult>("/auth/reset-password", { token, password }),
+  /**
+   * Sets a new password and signs in with it.
+   *
+   * Authenticated, and takes no reset token. Supabase's recovery link
+   * establishes a real session in the browser before this page is
+   * reached, and *that* session is the proof of mailbox control — it
+   * travels in the Authorization header like any other. All that is
+   * left to send is the new password.
+   */
+  resetPassword: (password: string, token: string) =>
+    api.post<LoginResult>("/auth/reset-password", { password }, token),
 };
