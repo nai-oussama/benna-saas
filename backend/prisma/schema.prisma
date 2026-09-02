@@ -44,18 +44,6 @@ enum StaffRole {
   SYSTEM_ADMIN
 }
 
-// The two single-use, emailed links a staff account can be sent. Both are
-// stored as AuthToken rows so they share one expiry/consumption mechanism
-// — see the model below for why the raw token is never persisted.
-//
-// EMAIL_VERIFICATION proves the address on a new account is reachable.
-// PASSWORD_RESET is the "I forgot it" path, and is also what an Owner
-// sends an employee who has lost their own password.
-enum AuthTokenType {
-  EMAIL_VERIFICATION
-  PASSWORD_RESET
-}
-
 // A customer at a table pressing "call the server" — the case where the
 // menu doesn't have what they want, the food isn't right, or they simply
 // need a person. Deliberately a two-state flag and not a message thread:
@@ -451,6 +439,19 @@ model Table {
 // Restaurant staff only. Customers are unauthenticated and never get a
 // User row — see "Customer Session Model" in PROJECT_REQUIREMENTS.md.
 model User {
+  // Equal to `auth.users.id` — the same uuid, written by the application
+  // when the account is provisioned (see AccountProvisioningService).
+  //
+  // Deliberately NOT a foreign key. `prisma migrate dev` replays
+  // migrations against a shadow database that has no `auth` schema, and
+  // `npm run prisma:check` diffs against this file, so a constraint
+  // reaching across the boundary would break both. The pairing is
+  // maintained by a two-phase create with a compensating delete
+  // instead; a row here with no identity, or an identity with no row
+  // here, both fail to authenticate rather than granting anything.
+  //
+  // Keeps @default(uuid()) so tests and seeds can still mint an id, but
+  // every production write passes one in explicitly.
   id String @id @default(uuid())
 
   // Nullable only because SYSTEM_ADMIN manages all restaurants and isn't
@@ -460,28 +461,40 @@ model User {
   restaurantId String?
   restaurant   Restaurant? @relation(fields: [restaurantId], references: [id], onDelete: Cascade)
 
-  email        String    @unique
-  passwordHash String
-  name         String
-  role         StaffRole
+  email String    @unique
+  name  String
+  role  StaffRole
 
-  // When the address was proved reachable by clicking the link in the
-  // verification email. A timestamp rather than a boolean so "verified
-  // ages ago" and "verified during this signup" stay distinguishable.
+  // When the address was proved reachable. A timestamp rather than a
+  // boolean so "verified ages ago" and "verified during this signup"
+  // stay distinguishable.
   //
-  // NULL does not block sign-in: an unverified account works normally and
-  // is nagged by a banner in the dashboard instead. Deliverability is not
-  // guaranteed — an operator whose Resend key is missing or whose domain
-  // isn't verified yet would otherwise lock every new restaurant out of
-  // the product on its first day. See AuthService.register.
+  // Mirrors `auth.users.email_confirmed_at`, and is kept rather than
+  // read off the token because EmailVerifiedGuard checks it against a
+  // freshly-read row: an account whose confirmation is revoked loses
+  // access on its next request rather than its next sign-in. Synced
+  // from the token's claim whenever the two disagree — see
+  // SupabaseAuthStrategy.
+  //
+  // NULL is a hard gate. Supabase refuses to open a session for an
+  // unconfirmed address at all, and EmailVerifiedGuard is the backstop
+  // behind that. The one exception is by design: staff accounts an
+  // Owner creates are stamped confirmed at creation, because the shared
+  // Manager and Kitchen logins are routinely pointed at a mailbox
+  // nobody reads (see UsersService.createStaffUser).
   emailVerifiedAt DateTime?
 
   // When the password was last replaced — by a reset link, or by an Owner
-  // setting one for an employee. Every JWT issued before this instant is
-  // rejected on its next request (see JwtStrategy.validate), which is what
-  // makes "reset the password" actually evict whoever was already signed
-  // in with the old one. NULL on accounts whose password has never
-  // changed since creation, which lets every existing token stand.
+  // setting one for an employee. Every access token issued before this
+  // instant is rejected on its next request (see SupabaseAuthStrategy).
+  //
+  // Still needed after the move to Supabase Auth, and for a sharper
+  // reason than before: Supabase can revoke a refresh token but cannot
+  // revoke an access token it has already issued — that stays valid
+  // until its own `exp`. This column is what closes that window. The
+  // other half, killing the refresh token so the session cannot simply
+  // be renewed past the cutoff, is SupabaseAdminService.revokeAllSessions.
+  // Neither half is sufficient alone; see session-cutoff.ts.
   passwordChangedAt DateTime?
 
   // When this account last revoked its own sessions — i.e. signed out.
@@ -525,10 +538,6 @@ model User {
   servedOrders Order[]      @relation("OrderServedBy")
   answeredCalls ServerCall[] @relation("ServerCallAcknowledgedBy")
 
-  // Cascade, unlike the two above: a pending verification or reset link
-  // is worthless the moment the account it points at is gone.
-  authTokens AuthToken[]
-
   // Billing paper trail. All SetNull for the same reason as servedOrders:
   // who submitted a payment, who approved it, and who suspended a
   // subscription are facts about money that must outlive the employee.
@@ -554,43 +563,6 @@ model User {
   @@unique([restaurantId, roleSlot])
   @@index([restaurantId])
   @@map("users")
-}
-
-// A single-use, expiring link mailed to a staff account — the "confirm
-// your email" one at signup, and the "set a new password" one for a
-// forgotten password (see AuthTokenType).
-//
-// The raw token never touches this table. It is generated as 32 random
-// bytes, sent in the email, and stored here only as its SHA-256 digest:
-// a leaked database backup then yields nothing anyone can present back to
-// the API, exactly as with User.passwordHash. SHA-256 and not bcrypt
-// because the input is already full-entropy random — there is no
-// dictionary to slow an attacker down against, and every authenticated
-// request would pay the stretching cost.
-//
-// Rows are kept after use rather than deleted, so `usedAt` can tell "this
-// link was already used" apart from "this link never existed" — the
-// difference between a helpful message and a baffling one when a user
-// clicks the same email twice.
-model AuthToken {
-  id     String @id @default(uuid())
-  userId String
-  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
-
-  type      AuthTokenType
-  tokenHash String        @unique
-  expiresAt DateTime
-  // Stamped by the single conditional UPDATE that consumes the token, so
-  // two clicks on the same link race and exactly one wins — the same
-  // compare-and-set discipline as Order.servedById.
-  usedAt    DateTime?
-
-  createdAt DateTime @default(now())
-
-  // Supports "invalidate this user's outstanding links of this type",
-  // which every issue and every consume does.
-  @@index([userId, type])
-  @@map("auth_tokens")
 }
 
 model Category {

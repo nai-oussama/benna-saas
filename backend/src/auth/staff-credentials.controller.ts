@@ -113,10 +113,10 @@ export class StaffCredentialsController {
   ): Promise<StaffPasswordResetResult> {
     const target = await this.resolveTarget(actor, restaurantId, id);
 
-    const emailed = await this.authService.sendPasswordResetEmail(
-      target,
-      actor.name,
-    );
+    // The Owner's name is no longer passed: Supabase owns the reset
+    // email template now and has no slot for "requested by". The
+    // recipient loses that reassurance — see the migration notes.
+    const emailed = await this.authService.sendPasswordResetEmail(target);
 
     return { email: target.email, emailed };
   }

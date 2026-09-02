@@ -15,14 +15,14 @@ import { AllowWithoutSubscription } from '../common/decorators/allow-without-sub
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Public } from '../common/decorators/public.decorator';
 import { LoginAccountThrottleGuard } from '../common/guards/login-account-throttle.guard';
-import type { AuthenticatedUser, SafeUser } from '../users/safe-user';
+import type { AuthenticatedUser } from '../users/safe-user';
 import { AuthService, LoginResult, RegistrationResult } from './auth.service';
 import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDto } from './dto/register.dto';
 import { ResendVerificationDto } from './dto/resend-verification.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
-import { VerifyEmailDto } from './dto/verify-email.dto';
+import { extractBearerToken } from './strategies/supabase.strategy';
 
 // Tighter than the global default — login is unauthenticated and the
 // prime target for credential-stuffing/brute-force, so it gets its own,
@@ -81,15 +81,10 @@ export class AuthController {
     @Body() dto: LoginDto,
     @Req() request: Request,
   ): Promise<LoginResult> {
-    // Passed for the audit line only — never for an access decision.
-    // `request.ip` honours TRUST_PROXY, so behind a load balancer this is
-    // the caller rather than the balancer (see main.ts).
-    const user = await this.authService.validateUser(
-      dto.email,
-      dto.password,
-      request.ip,
-    );
-    return this.authService.login(user);
+    // `request.ip` is passed for the audit line only — never for an
+    // access decision. It honours TRUST_PROXY, so behind a load balancer
+    // this is the caller rather than the balancer (see main.ts).
+    return this.authService.login(dto.email, dto.password, request.ip);
   }
 
   /**
@@ -111,19 +106,6 @@ export class AuthController {
   @Post('register')
   register(@Body() dto: RegisterDto): Promise<RegistrationResult> {
     return this.authService.register(dto);
-  }
-
-  // Redeems the link from the sign-up email. Public because the whole
-  // point is that it works from whatever browser opened the email, which
-  // may not be the one holding the session.
-  @Public()
-  @Throttle({
-    default: { ttl: TOKEN_THROTTLE_TTL_MS, limit: TOKEN_THROTTLE_LIMIT },
-  })
-  @HttpCode(HttpStatus.OK)
-  @Post('verify-email')
-  verifyEmail(@Body() dto: VerifyEmailDto): Promise<SafeUser> {
-    return this.authService.verifyEmail(dto.token);
   }
 
   /**
@@ -168,17 +150,32 @@ export class AuthController {
     await this.authService.forgotPassword(dto.email);
   }
 
-  // Redeems the reset link and signs the account in, so a user who just
-  // proved they hold the mailbox isn't immediately asked to type the
-  // password they set a moment ago.
-  @Public()
+  /**
+   * Completes a password reset, and signs the account in so somebody who
+   * has just proved they hold the mailbox isn't asked to type the
+   * password they set a moment ago.
+   *
+   * No longer @Public, and no longer takes a token. Supabase's recovery
+   * link lands the browser on the frontend with a real session already
+   * established; *that* session is the proof of mailbox control, and it
+   * arrives here in the Authorization header like any other. There is
+   * nothing left for the body to carry but the new password.
+   *
+   * @AllowUnverified because redeeming a recovery link is one of the two
+   * ways out of the unconfirmed state — an account whose confirmation
+   * mail was lost must be able to use it.
+   */
+  @AllowUnverified()
   @Throttle({
     default: { ttl: TOKEN_THROTTLE_TTL_MS, limit: TOKEN_THROTTLE_LIMIT },
   })
   @HttpCode(HttpStatus.OK)
   @Post('reset-password')
-  resetPassword(@Body() dto: ResetPasswordDto): Promise<LoginResult> {
-    return this.authService.resetPassword(dto.token, dto.password);
+  resetPassword(
+    @Body() dto: ResetPasswordDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ): Promise<LoginResult> {
+    return this.authService.resetPassword(user, dto.password);
   }
 
   /**
@@ -201,7 +198,14 @@ export class AuthController {
     @CurrentUser() user: AuthenticatedUser,
     @Req() request: Request,
   ): Promise<void> {
-    await this.authService.logout(user, request.ip);
+    // Read back off the request so Supabase can be told to drop the
+    // refresh token too — the guard verified this exact string a moment
+    // ago, so there is nothing further to check.
+    await this.authService.logout(
+      user,
+      extractBearerToken(request.headers.authorization),
+      request.ip,
+    );
   }
 
   // Lets a client (the frontend, or a manual smoke test) confirm a token

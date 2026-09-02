@@ -38,6 +38,50 @@ export interface AppConfig {
     secret: string;
     expiresIn: string;
   };
+  /**
+   * Supabase Auth — where staff identities and passwords actually live.
+   *
+   * Two keys, deliberately not one. `serviceRoleKey` bypasses every
+   * policy Supabase has and is used only for administrative writes we
+   * have already authorized ourselves (creating an employee's account,
+   * setting a password, revoking sessions). `anonKey` is what the
+   * ordinary user-facing calls go out with — signing in, asking for a
+   * reset link — because those are operations a caller is *supposed* to
+   * be able to make on their own behalf, and running them with the
+   * service role would silently lift the rate limits and protections
+   * that exist to make them safe.
+   */
+  supabase: {
+    /** Project origin, e.g. `https://<ref>.supabase.co`, no trailing slash. */
+    url: string;
+    serviceRoleKey: string;
+    anonKey: string;
+    /**
+     * Where the public signing keys are published. Verification is
+     * local: the key set is fetched once, cached, and every request
+     * after that is checked without touching the Auth server.
+     *
+     * Note the path — `/auth/v1/.well-known/jwks.json` is served
+     * unauthenticated, whereas `/auth/v1/jwks` demands an `apikey`
+     * header and 401s without one. Overridable for self-hosted setups.
+     */
+    jwksUrl: string;
+    /** Expected `iss` on a Supabase access token. */
+    issuer: string;
+    /** Expected `aud`. Supabase stamps every signed-in user with this. */
+    audience: string;
+  };
+  /**
+   * "Sign in as" tokens — the one thing Supabase has no primitive for,
+   * so we still mint it ourselves (see ImpersonationTokenService).
+   * Separate secret from JWT_SECRET and CUSTOMER_SESSION_SECRET for the
+   * same reason those two are separate from each other: three different
+   * trust boundaries, independently rotatable.
+   */
+  impersonation: {
+    secret: string;
+    expiresIn: string;
+  };
   customerSession: {
     secret: string;
     ttlSeconds: number;
@@ -149,6 +193,35 @@ function parseTrustProxy(raw: string | undefined): boolean | number | string {
   return /^\d+$/.test(value) ? parseInt(value, 10) : value;
 }
 
+/**
+ * Derives everything Supabase-shaped from the one value an operator
+ * actually copies out of the dashboard.
+ *
+ * The issuer and JWKS URL are *derived* rather than configured because
+ * they are not independent facts — they are consequences of the project
+ * URL, and letting them be set separately would allow a deployment
+ * where tokens are verified against one project's keys while
+ * administrative writes go to another. The JWKS URL stays overridable
+ * for self-hosted Supabase, which does not follow the same host layout.
+ */
+function supabaseConfig(): AppConfig['supabase'] {
+  // Trailing slashes are the classic copy-paste artefact, and they would
+  // otherwise produce `https://ref.supabase.co//auth/v1` — an issuer that
+  // never matches the `iss` claim, failing every token with a message
+  // that points nowhere near the real cause.
+  const url = (process.env.SUPABASE_URL ?? '').replace(/\/+$/, '');
+
+  return {
+    url,
+    serviceRoleKey: process.env.SUPABASE_SERVICE_ROLE_KEY ?? '',
+    anonKey: process.env.SUPABASE_ANON_KEY ?? '',
+    jwksUrl:
+      process.env.SUPABASE_JWKS_URL || `${url}/auth/v1/.well-known/jwks.json`,
+    issuer: `${url}/auth/v1`,
+    audience: 'authenticated',
+  };
+}
+
 export default (): AppConfig => ({
   env: process.env.NODE_ENV ?? 'development',
   port: parseInt(process.env.PORT ?? '3000', 10),
@@ -167,6 +240,11 @@ export default (): AppConfig => ({
   jwt: {
     secret: process.env.JWT_SECRET ?? '',
     expiresIn: process.env.JWT_EXPIRES_IN ?? '12h',
+  },
+  supabase: supabaseConfig(),
+  impersonation: {
+    secret: process.env.IMPERSONATION_TOKEN_SECRET ?? '',
+    expiresIn: process.env.IMPERSONATION_EXPIRES_IN ?? '1h',
   },
   customerSession: {
     secret: process.env.CUSTOMER_SESSION_SECRET ?? '',

@@ -122,6 +122,63 @@ export const envValidationSchema = Joi.object({
   // uses a single access token, no refresh token flow.
   JWT_EXPIRES_IN: Joi.string().default('12h'),
 
+  // ---- Supabase Auth ----
+  // Where staff identities live. The URL is the project origin copied
+  // straight from the dashboard; the issuer and JWKS URL are derived
+  // from it (see configuration.ts) so they cannot disagree.
+  SUPABASE_URL: Joi.string().uri().required().messages({
+    'any.required':
+      'SUPABASE_URL is required (e.g. https://<project-ref>.supabase.co)',
+  }),
+
+  // Bypasses every Supabase policy. Used only for writes this API has
+  // already authorized itself — creating an employee account, setting a
+  // password, revoking sessions. Never sent to a browser.
+  SUPABASE_SERVICE_ROLE_KEY: Joi.string().min(20).required().messages({
+    'any.required':
+      'SUPABASE_SERVICE_ROLE_KEY is required (Dashboard > Project Settings > API)',
+  }),
+
+  // The public key, used for the calls a user is entitled to make on
+  // their own behalf (sign in, request a reset link). Required rather
+  // than optional: falling back to the service role for those would
+  // silently disable the rate limits that make them safe to expose.
+  SUPABASE_ANON_KEY: Joi.string().min(20).required().messages({
+    'any.required':
+      'SUPABASE_ANON_KEY is required (Dashboard > Project Settings > API)',
+  }),
+
+  // Only for self-hosted Supabase, whose host layout differs. Hosted
+  // projects derive this from SUPABASE_URL and should leave it unset.
+  SUPABASE_JWKS_URL: Joi.string().uri().optional(),
+
+  // "Sign in as" tokens. Supabase has no impersonation primitive, so
+  // this is the one staff token we still sign ourselves — and it gets
+  // its own key for the same reason CUSTOMER_SESSION_SECRET does:
+  // borrowed authority and ordinary authority are different trust
+  // boundaries, and a key that signs both cannot be rotated for one
+  // without ending every session of the other.
+  IMPERSONATION_TOKEN_SECRET: Joi.string()
+    .min(32)
+    .required()
+    .invalid(Joi.ref('JWT_SECRET'), Joi.ref('CUSTOMER_SESSION_SECRET'))
+    .when('NODE_ENV', {
+      is: Joi.valid(...DEPLOYED_ENVS),
+      then: Joi.string().custom(strongSecret('IMPERSONATION_TOKEN_SECRET')),
+    })
+    .messages({
+      'any.required':
+        'IMPERSONATION_TOKEN_SECRET is required (use a long, random value)',
+      'string.min': 'IMPERSONATION_TOKEN_SECRET must be at least 32 characters',
+      'any.invalid':
+        'IMPERSONATION_TOKEN_SECRET must differ from JWT_SECRET and ' +
+        'CUSTOMER_SESSION_SECRET — each is a separate trust boundary.',
+    }),
+  // An Owner opens one of these to check what a role can see, not to
+  // work a service in it. Unrefreshable by construction (no Supabase
+  // refresh token exists for it), so this is a hard ceiling.
+  IMPERSONATION_EXPIRES_IN: Joi.string().default('1h'),
+
   // Customer session (QR scan). Deliberately a separate secret from
   // JWT_SECRET — staff auth and anonymous customer sessions are different
   // trust boundaries and should be rotatable independently.

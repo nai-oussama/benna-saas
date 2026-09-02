@@ -22,12 +22,15 @@ interface OutgoingMail {
   actionUrl: string;
 }
 
-// Frontend routes, not API ones: these land in a browser. Kept here
-// beside appUrl rather than spread across the services that send, so a
-// renamed page is a one-file change (and mismatches show up as one dead
-// link, not three).
-const VERIFY_EMAIL_PATH = '/staff/verify-email';
-const RESET_PASSWORD_PATH = '/staff/reset-password';
+// Frontend route, not an API one: this lands in a browser.
+//
+// Only one left. Confirming an address and resetting a password are
+// Supabase's messages now — it owns those templates, mails them from
+// its own sender, and redirects the browser back here afterwards. What
+// remains is the one message with no Supabase equivalent: the notice
+// sent to somebody whose address was used in a duplicate registration,
+// which exists purely so that an email goes out on *both* branches of
+// AuthService.register and delivery itself never becomes the tell.
 const FORGOT_PASSWORD_PATH = '/staff/forgot-password';
 
 /**
@@ -94,42 +97,6 @@ export class MailService {
   }
 
   /**
-   * "Confirm your email" — sent on sign-up, and again whenever the
-   * account asks for another copy.
-   *
-   * This link is the only way into a newly registered account: nothing
-   * works until it's clicked (see EmailVerifiedGuard), so the copy says
-   * so plainly rather than treating it as housekeeping.
-   */
-  sendEmailVerification(
-    recipient: MailRecipient,
-    token: string,
-    expiresInHours: number,
-  ): Promise<boolean> {
-    const actionUrl = this.buildUrl(VERIFY_EMAIL_PATH, token);
-
-    return this.send({
-      to: recipient.email,
-      subject: 'Confirm your email address',
-      kind: 'email-verification',
-      actionUrl,
-      rendered: renderActionEmail({
-        heading: `Welcome, ${recipient.name}`,
-        body: [
-          'Confirm this address to finish setting up your restaurant account.',
-          "Until you do, you won't be able to sign in — this is how we know the address is really yours.",
-        ],
-        buttonLabel: 'Confirm my email',
-        buttonUrl: actionUrl,
-        footnote: [
-          `This link stops working in ${expiresInHours} hours, and only once.`,
-          "If you didn't create an account, you can ignore this email — nothing was set up.",
-        ],
-      }),
-    });
-  }
-
-  /**
    * "Somebody tried to sign up with your address, but you already have
    * an account."
    *
@@ -166,49 +133,6 @@ export class MailService {
         ],
       }),
     });
-  }
-
-  /**
-   * "Set a new password". Sent both when someone asks for it themselves
-   * and when an Owner sends it to an employee who's locked out —
-   * `requestedBy` names the Owner in that second case, so the employee
-   * can tell a colleague's action apart from an attacker's.
-   */
-  sendPasswordReset(
-    recipient: MailRecipient,
-    token: string,
-    expiresInMinutes: number,
-    requestedBy?: string,
-  ): Promise<boolean> {
-    const actionUrl = this.buildUrl(RESET_PASSWORD_PATH, token);
-
-    return this.send({
-      to: recipient.email,
-      subject: 'Reset your password',
-      kind: 'password-reset',
-      actionUrl,
-      rendered: renderActionEmail({
-        heading: 'Set a new password',
-        body: [
-          requestedBy
-            ? `${requestedBy} started a password reset for your staff account.`
-            : 'We received a request to reset the password on your staff account.',
-          'Choose a new one using the button below. Your current password keeps working until you do.',
-        ],
-        buttonLabel: 'Set a new password',
-        buttonUrl: actionUrl,
-        footnote: [
-          `This link stops working in ${expiresInMinutes} minutes, and only once.`,
-          requestedBy
-            ? "If you weren't expecting this, speak to whoever manages your restaurant before using it."
-            : "If you didn't ask for this, ignore this email — nothing has changed.",
-        ],
-      }),
-    });
-  }
-
-  private buildUrl(path: string, token: string): string {
-    return `${this.appUrl}${path}?token=${encodeURIComponent(token)}`;
   }
 
   private async send(mail: OutgoingMail): Promise<boolean> {

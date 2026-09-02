@@ -5,23 +5,46 @@ import {
   Logger,
   UnauthorizedException,
 } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
-import { AuthTokenType, User } from '@prisma/client';
+import { ConfigService } from '@nestjs/config';
+import { AppConfig } from '../config/configuration';
 import { EmailNotVerifiedException } from '../common/exceptions/email-not-verified.exception';
 import { logSafe } from '../common/utils/log-safe';
-import { verifyPassword } from '../common/utils/password.util';
 import { MailService } from '../mail/mail.service';
 import { AuthenticatedUser, SafeUser, toSafeUser } from '../users/safe-user';
 import {
   EmailAlreadyRegisteredError,
   UsersService,
 } from '../users/users.service';
-import { AuthTokensService } from './auth-tokens.service';
+import { AccountProvisioningService } from './account-provisioning.service';
 import { RegisterDto } from './dto/register.dto';
-import { JwtPayload } from './strategies/jwt.strategy';
+import { ImpersonationTokenService } from './impersonation-token.service';
+import {
+  SupabaseAdminService,
+  SupabaseEmailNotConfirmedError,
+  SupabaseEmailTakenError,
+  SupabaseInvalidCredentialsError,
+} from './supabase/supabase-admin.service';
 
+/**
+ * What a successful sign-in hands back.
+ *
+ * `accessToken` keeps its name deliberately. It is now a Supabase
+ * access token rather than one this API signed, but every client reads
+ * it from the same field and puts it in the same `Authorization` header,
+ * so nothing downstream has to care which.
+ *
+ * `refreshToken` and `expiresAt` are new, and are what let the browser
+ * keep a session alive past the token's much shorter life — Supabase
+ * issues these for an hour by default, where the old self-signed ones
+ * lasted twelve. A client that ignores them still works; it just has to
+ * sign in again when the hour is up.
+ */
 export interface LoginResult {
   accessToken: string;
+  /** Absent on impersonation, which is deliberately unrefreshable. */
+  refreshToken?: string;
+  /** Unix seconds, so a client can refresh before rather than after. */
+  expiresAt?: number;
   user: SafeUser;
 }
 
@@ -43,79 +66,65 @@ export interface RegistrationResult {
   verificationRequired: true;
 }
 
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-
-// A day: long enough that a signup email read the next morning still
-// works, short enough that a forwarded or archived one doesn't linger
-// as a live credential. Nothing is blocked while it's unused, so there
-// is no cost to it expiring — another can always be requested.
-const EMAIL_VERIFICATION_TTL_MS = 24 * HOUR_MS;
-
-// An hour, and far shorter than verification for the obvious reason: this
-// link *is* the account until it's spent.
-const PASSWORD_RESET_TTL_MS = HOUR_MS;
-
-// "Sign in as" sessions expire in an hour rather than the 12-hour staff
-// shift default. An Owner opens one to check what a role can see, not to
-// work a service in it — and a borrowed identity left lying in a browser
-// is worth strictly less the sooner it dies.
-const IMPERSONATION_EXPIRES_IN = '1h';
-
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
+  private readonly appUrl: string;
 
   constructor(
     private readonly usersService: UsersService,
-    private readonly jwtService: JwtService,
-    private readonly authTokens: AuthTokensService,
+    private readonly supabase: SupabaseAdminService,
+    private readonly provisioning: AccountProvisioningService,
+    private readonly impersonationTokens: ImpersonationTokenService,
     private readonly mailService: MailService,
-  ) {}
+    configService: ConfigService<AppConfig, true>,
+  ) {
+    // The *frontend's* origin. Every link Supabase mails is a page a
+    // person opens in a browser, not an API route.
+    this.appUrl = configService.get('mail.appUrl', { infer: true });
+  }
 
   /**
-   * `clientIp` is only ever used for the audit lines below — never for
-   * an access decision. Optional so nothing but the HTTP route has to
-   * know about transport.
+   * Signs in against Supabase and pairs the result with our own user row.
+   *
+   * Proxied through this API rather than called from the browser, for
+   * three reasons that all still hold after the migration: the per-account
+   * throttle on this route (LoginAccountThrottleGuard) sees every attempt;
+   * the audit lines below exist at all; and the `EmailNotVerified` error
+   * code the sign-in screen keys off stays ours to define. The browser
+   * still ends up holding a genuine Supabase session, so it can refresh
+   * without us.
+   *
+   * `clientIp` is only ever used for the audit lines — never for an
+   * access decision.
    */
-  async validateUser(
+  async login(
     email: string,
     password: string,
     clientIp?: string,
-  ): Promise<SafeUser> {
-    const user = await this.usersService.findByEmail(email);
+  ): Promise<LoginResult> {
+    const session = await this.authenticate(email, password, clientIp);
 
-    // Evaluated before the check below, and deliberately not folded into
-    // it. `!user || !(await compare(...))` reads the same and is not the
-    // same: `||` short-circuits, so an address with no account would
-    // skip bcrypt and answer in milliseconds while a real one spends a
-    // few hundred. That difference is an account-enumeration oracle
-    // regardless of how carefully the message below is worded — the
-    // response says nothing and the clock says everything.
-    //
-    // verifyPassword spends the same bcrypt round either way; see its
-    // comment for the measured gap this closes.
-    const passwordMatches = await verifyPassword(
-      password,
-      user?.passwordHash ?? null,
-    );
+    // The identity is good; now find who that is here. A Supabase user
+    // with no row of ours is the orphan case from a half-finished
+    // registration (see AccountProvisioningService) — a valid credential
+    // that opens nothing.
+    const user = await this.usersService.findById(session.user.id);
 
-    // Identical error whether the email doesn't exist or the password is
-    // wrong — never reveal which one, that's a user-enumeration leak.
-    if (!user || !passwordMatches) {
-      // The record that makes an attack visible. Until this existed, a
-      // failed sign-in produced one line reading
-      // "POST /api/v1/auth/login -> 401" — no address, no source — so
-      // credential stuffing against a single Owner and a room full of
-      // staff fat-fingering their passwords were the same log. The
-      // address is logged because *which account is being tried* is the
-      // question an operator needs answered; the password never is, and
-      // the outcome the caller sees is unchanged.
+    if (!user) {
       this.logger.warn(
-        `Login failed: email=${logSafe(email)} ip=${logSafe(clientIp)}`,
+        `Login rejected: Supabase identity ${session.user.id} has no user row ` +
+          `(email=${logSafe(email)} ip=${logSafe(clientIp)})`,
       );
 
       throw new UnauthorizedException('Invalid email or password');
+    }
+
+    // Supabase already refuses to open a session for an unconfirmed
+    // address, so this is the backstop rather than the mechanism — the
+    // same relationship EmailVerifiedGuard has to it.
+    if (!user.emailVerifiedAt) {
+      throw new EmailNotVerifiedException();
     }
 
     // Successes matter as much as failures: without them nobody can tell
@@ -126,37 +135,87 @@ export class AuthService {
         `restaurant=${user.restaurantId ?? 'none'} ip=${logSafe(clientIp)}`,
     );
 
-    return toSafeUser(user);
+    return toLoginResult(session, toSafeUser(user));
+  }
+
+  /**
+   * The Supabase half of sign-in, with every failure collapsed to one
+   * indistinguishable answer.
+   *
+   * Enumeration resistance is Supabase's now rather than ours: it
+   * returns `invalid_credentials` for both "no such address" and "wrong
+   * password", and takes the same work either way. That replaces the
+   * constant-time bcrypt comparison this method used to do by hand.
+   */
+  private async authenticate(
+    email: string,
+    password: string,
+    clientIp?: string,
+  ) {
+    try {
+      return await this.supabase.signInWithPassword(email, password);
+    } catch (error) {
+      // The record that makes an attack visible. A failed sign-in
+      // otherwise produces one line reading "POST /auth/login -> 401" —
+      // no address, no source — so credential stuffing against a single
+      // Owner and a room full of staff fat-fingering their passwords
+      // are the same log. The address is logged because *which account
+      // is being tried* is the question an operator needs answered; the
+      // password never is, and the outcome the caller sees is unchanged.
+      this.logger.warn(
+        `Login failed: email=${logSafe(email)} ip=${logSafe(clientIp)}`,
+      );
+
+      if (error instanceof SupabaseEmailNotConfirmedError) {
+        // Safe to name: reaching here means the caller already presented
+        // the correct password, so this discloses nothing they could not
+        // already establish — and it is the one sign-in failure the UI
+        // can offer an action for.
+        throw new EmailNotVerifiedException();
+      }
+
+      if (error instanceof SupabaseInvalidCredentialsError) {
+        throw new UnauthorizedException('Invalid email or password');
+      }
+
+      throw error;
+    }
   }
 
   /**
    * Self-service restaurant sign-up.
    *
-   * Hands back no session. The new Owner is created unverified and stays
-   * locked out of everything until they click the link — which is the
-   * whole point of the gate, and why this can't return a LoginResult the
-   * way login does.
+   * Hands back no session. The new Owner is created unconfirmed and
+   * Supabase will not open one until the emailed link is clicked, which
+   * is the whole point of the gate.
    *
    * The response is identical whether or not the address was already
    * taken. Registration is the one write a stranger can reach, so a 409
    * on a duplicate would let anyone test addresses against the user
    * table one request at a time. Instead the address is always mailed
-   * exactly one message — a verification link for a genuinely new
+   * exactly one message — a confirmation link for a genuinely new
    * account, and something appropriate to the existing one otherwise
    * (see notifyExistingAccount) — so the only party who learns which
    * case it was is whoever can read that inbox.
-   *
-   * A failure to actually send cannot fail the request (see MailService).
-   * There is nothing to roll back: an account nobody can get into is
-   * precisely what an unverified account already is, and the resend
-   * endpoint exists for exactly this.
    */
   async register(dto: RegisterDto): Promise<RegistrationResult> {
     try {
-      const owner = await this.usersService.registerRestaurantOwner(dto);
-      await this.sendVerificationEmail(owner);
+      // An unconfirmed signup holds no claim on the address, and neither
+      // does an orphaned identity from a half-finished attempt. Both are
+      // cleared here so a genuine registration can proceed — see
+      // reclaimEmail for why this is safe and why it self-heals.
+      await this.provisioning.reclaimEmail(dto.email);
+
+      await this.provisioning.withAuthUser(
+        { email: dto.email, password: dto.password, emailConfirm: false },
+        (authUserId) =>
+          this.usersService.registerRestaurantOwner(dto, authUserId),
+      );
     } catch (error) {
-      if (!(error instanceof EmailAlreadyRegisteredError)) {
+      if (
+        !(error instanceof EmailAlreadyRegisteredError) &&
+        !(error instanceof SupabaseEmailTakenError)
+      ) {
         throw error;
       }
 
@@ -177,18 +236,9 @@ export class AuthService {
    *
    * A confirmed account gets a warning: either they forgot they had
    * signed up, or somebody else is probing their address, and both are
-   * worth knowing.
-   *
-   * The unverified branch below is now a fallback rather than the usual
-   * path. A self-service signup that never confirmed is displaced by the
-   * new registration before it ever reaches here (see
-   * releaseUnverifiedRegistration) — which is what stops an attacker
-   * squatting a stranger's address, and stops us mailing that stranger a
-   * link that would confirm the attacker's account. What can still land
-   * here is any other unverified row: a staff account whose verification
-   * was cleared, or an Owner the release step declined to replace. Those
-   * get another link, because for them re-sending really is the helpful
-   * answer.
+   * worth knowing. Anything still unconfirmed that reclaimEmail declined
+   * to replace gets another link, because for them re-sending really is
+   * the helpful answer.
    */
   private async notifyExistingAccount(email: string): Promise<void> {
     const user = await this.usersService.findByEmail(email);
@@ -200,7 +250,7 @@ export class AuthService {
     }
 
     if (!user.emailVerifiedAt) {
-      await this.sendVerificationEmail(toSafeUser(user));
+      await this.resendVerification(email);
       return;
     }
 
@@ -211,60 +261,17 @@ export class AuthService {
   }
 
   /**
-   * Issues a fresh verification link and mails it. Resolves either way —
-   * the caller's own operation must not depend on an email provider.
-   *
-   * An already-verified account is a no-op rather than an error: nothing
-   * is gained by re-mailing a link that verifies what is already
-   * verified, and the caller must not be able to tell the difference
-   * anyway (see resendVerification).
-   */
-  async sendVerificationEmail(user: SafeUser): Promise<void> {
-    if (user.emailVerifiedAt) {
-      return;
-    }
-
-    const { token } = await this.authTokens.issue(
-      user.id,
-      AuthTokenType.EMAIL_VERIFICATION,
-      EMAIL_VERIFICATION_TTL_MS,
-    );
-
-    await this.mailService.sendEmailVerification(
-      { email: user.email, name: user.name },
-      token,
-      EMAIL_VERIFICATION_TTL_MS / HOUR_MS,
-    );
-  }
-
-  /**
    * "Send me that confirmation link again", by address.
    *
    * Unauthenticated by necessity: mandatory verification means the
    * account asking has no session to authenticate with — that is the
-   * exact state it is trying to escape. So this takes the same shape as
-   * forgot-password, for the same reason. It resolves silently for an
-   * address with no account, and for one that is already verified, so
-   * that neither case is distinguishable from a link being sent. The
+   * exact state it is trying to escape. It resolves silently for an
+   * address with no account, and for one already confirmed, so that
+   * neither case is distinguishable from a link being sent. The
    * controller answers 202 to all three.
    */
   async resendVerification(email: string): Promise<void> {
-    const user = await this.usersService.findByEmail(email);
-
-    if (!user) {
-      return;
-    }
-
-    await this.sendVerificationEmail(toSafeUser(user));
-  }
-
-  async verifyEmail(token: string): Promise<SafeUser> {
-    const userId = await this.authTokens.consume(
-      token,
-      AuthTokenType.EMAIL_VERIFICATION,
-    );
-
-    return this.usersService.markEmailVerified(userId);
+    await this.supabase.resendConfirmationEmail(email, this.verifyRedirectUrl);
   }
 
   /**
@@ -274,73 +281,70 @@ export class AuthService {
    * that. The controller returns 202 regardless for the same reason.
    */
   async forgotPassword(email: string): Promise<void> {
-    const user = await this.usersService.findByEmail(email);
-
-    if (!user) {
-      return;
-    }
-
-    await this.sendPasswordResetEmail(user);
+    await this.supabase.sendPasswordResetEmail(email, this.resetRedirectUrl);
   }
 
   /**
-   * Mails a reset link. `requestedBy` names the Owner when this was
-   * started from the staff page rather than by the account holder, so
-   * the recipient can tell an expected reset from a suspicious one.
+   * Mails a reset link on somebody else's behalf — an Owner sending one
+   * to an employee. `requestedBy` is accepted for signature
+   * compatibility but is no longer put in the message: Supabase owns
+   * the template now, and it has no slot for it.
    *
-   * Returns whether the message actually went out — the Owner-initiated
-   * caller reports that back, since somebody is watching that button and
-   * a silent failure would have them waiting on an email that never
-   * comes. The self-service caller ignores it (see forgotPassword).
+   * Returns whether the request was accepted, which the Owner-initiated
+   * caller reports back — somebody is watching that button and a silent
+   * failure would have them waiting on an email that never comes.
    */
-  async sendPasswordResetEmail(
-    user: Pick<User, 'id' | 'email' | 'name'>,
-    requestedBy?: string,
-  ): Promise<boolean> {
-    const { token } = await this.authTokens.issue(
-      user.id,
-      AuthTokenType.PASSWORD_RESET,
-      PASSWORD_RESET_TTL_MS,
-    );
-
-    return this.mailService.sendPasswordReset(
-      { email: user.email, name: user.name },
-      token,
-      PASSWORD_RESET_TTL_MS / MINUTE_MS,
-      requestedBy,
+  sendPasswordResetEmail(user: Pick<SafeUser, 'email'>): Promise<boolean> {
+    return this.supabase.sendPasswordResetEmail(
+      user.email,
+      this.resetRedirectUrl,
     );
   }
 
   /**
-   * Redeems a reset link and signs the account straight in, so somebody
-   * who has just proved they control the mailbox isn't asked to type the
-   * password they set two seconds ago.
+   * Completes a password reset.
    *
-   * Redemption also verifies the address, which since verification
-   * became mandatory means this is a second way through the gate: an
-   * account that registered but never confirmed can use forgot-password
-   * to set a password and get in.
+   * The shape of this changed with the move to Supabase. There is no
+   * longer a token of ours to redeem: Supabase's recovery link takes the
+   * browser to the frontend with a real (if narrow) session already
+   * established, and that session is what authorizes this call. So the
+   * caller arrives authenticated, and what they present is the new
+   * password rather than a secret.
    *
-   * That is intended, not a hole. Both links are single-use secrets
-   * mailed to the same address, so redeeming either proves exactly the
-   * same thing — control of that mailbox. Refusing to honour it here
-   * would leave an account whose verification mail was lost with no way
-   * in, while protecting nothing: an attacker who could read the reset
-   * link could equally read the verification one.
+   * Redeeming a recovery link also confirms the address, exactly as
+   * before, which means an account that registered but never clicked
+   * its confirmation mail can still get in this way. That is intended.
+   * Both links are single-use secrets mailed to the same address, so
+   * redeeming either proves the same thing — control of that mailbox —
+   * and refusing to honour it here would strand an account whose
+   * confirmation mail was lost while protecting nothing.
+   *
+   * A fresh session comes back so that somebody who has just proved they
+   * hold the mailbox isn't asked to type the password they set two
+   * seconds ago. It is minted *after* the revocation inside setPassword,
+   * so it is not itself caught by the cutoff it just moved.
    */
   async resetPassword(
-    token: string,
+    user: AuthenticatedUser,
     newPassword: string,
   ): Promise<LoginResult> {
-    const userId = await this.authTokens.consume(
-      token,
-      AuthTokenType.PASSWORD_RESET,
+    if (user.impersonatedBy) {
+      throw new ForbiddenException(
+        'You are signed in as another account. Return to your own account before changing a password.',
+      );
+    }
+
+    await this.usersService.setPassword(user.id, newPassword);
+    const confirmed = await this.usersService.markEmailVerified(user.id);
+
+    this.logger.log(`Password reset completed: user=${user.id}`);
+
+    const session = await this.supabase.signInWithPassword(
+      confirmed.email,
+      newPassword,
     );
 
-    await this.usersService.setPassword(userId, newPassword);
-    const user = await this.usersService.markEmailVerified(userId);
-
-    return this.login(user);
+    return toLoginResult(session, confirmed);
   }
 
   /**
@@ -349,18 +353,11 @@ export class AuthService {
    * mailing a link. Callers are responsible for having established that
    * the actor may manage this account (see StaffCredentialsController).
    *
-   * Any reset link outstanding for the account is retired in the same
-   * breath: one already sitting in an inbox would otherwise still work,
-   * letting whoever prompted the reset change the password back.
+   * Takes effect immediately and signs out whoever was using the old
+   * password, in both senses — see UsersService.setPassword.
    */
-  async setStaffPassword(
-    userId: string,
-    newPassword: string,
-  ): Promise<SafeUser> {
-    const user = await this.usersService.setPassword(userId, newPassword);
-    await this.authTokens.invalidateAll(userId, AuthTokenType.PASSWORD_RESET);
-
-    return user;
+  setStaffPassword(userId: string, newPassword: string): Promise<SafeUser> {
+    return this.usersService.setPassword(userId, newPassword);
   }
 
   /**
@@ -369,12 +366,19 @@ export class AuthService {
    * single shared logins whose password an Owner may not have; this is
    * how they check what those roles actually see.
    *
-   * The resulting token carries the target's role, so it grants the
-   * target's permissions and no more — an Owner impersonating a Server
-   * genuinely loses access to the Owner-only pages for its duration.
-   * `act` records who is behind it (see JwtPayload).
+   * The token carries the target's subject, so after the usual database
+   * re-read it grants the target's permissions and no more — an Owner
+   * impersonating a Server genuinely loses access to the Owner-only
+   * pages for its duration. `act` records who is behind it.
+   *
+   * No refresh token comes back, and that is the point: a borrowed
+   * session cannot be renewed, so the hour is a ceiling rather than a
+   * starting point.
    */
-  impersonate(actor: AuthenticatedUser, target: SafeUser): LoginResult {
+  async impersonate(
+    actor: AuthenticatedUser,
+    target: SafeUser,
+  ): Promise<LoginResult> {
     // No chaining. An impersonated session is already borrowed authority;
     // letting it borrow again would make the `act` claim a lie about who
     // is really acting, which is the one thing it exists to record.
@@ -388,11 +392,10 @@ export class AuthService {
       throw new BadRequestException('You are already signed in as yourself');
     }
 
-    // Same rule as login(), enforced separately because this is the one
-    // other place a staff token is signed. Staff accounts are created
-    // verified (see UsersService.createStaffUser), so this should be
-    // unreachable — but "should be unreachable" is not a reason to let
-    // the one bypass route stay open.
+    // Staff accounts are created confirmed (see
+    // UsersService.createStaffUser), so this should be unreachable — but
+    // "should be unreachable" is not a reason to leave the one bypass
+    // route open.
     if (!target.emailVerifiedAt) {
       throw new EmailNotVerifiedException();
     }
@@ -401,27 +404,17 @@ export class AuthService {
     //
     // Everything the borrowed session then does is recorded as the
     // employee: an order marked served stamps Order.servedById with
-    // *their* id, which is the column the whole single-login-per-role
-    // rule exists to make meaningful (see staff-roles.ts). Without a
-    // line here, an Owner could serve, settle or cancel under a named
-    // server's identity and nothing in the system would ever say
-    // otherwise — the record would not merely be silent about who
-    // acted, it would positively name the wrong person.
-    //
-    // A log line is the honest limit of what can be added without a
-    // schema change; it is not queryable and it is not tamper-evident.
-    // See the remaining-risk note in the audit: the durable version of
-    // this belongs in a real audit table alongside role changes and
-    // restaurant deletion.
+    // *their* id. Without a line here, an Owner could serve, settle or
+    // cancel under a named server's identity and nothing in the system
+    // would ever say otherwise — the record would not merely be silent
+    // about who acted, it would positively name the wrong person.
     this.logger.warn(
       `Impersonation: ${actor.email} (${actor.id}, ${actor.role}) opened a session as ` +
         `${target.email} (${target.id}, ${target.role}) in restaurant ${target.restaurantId ?? 'none'}.`,
     );
 
     return {
-      accessToken: this.jwtService.sign(this.payloadFor(target, actor.id), {
-        expiresIn: IMPERSONATION_EXPIRES_IN,
-      }),
+      accessToken: await this.impersonationTokens.sign(target.id, actor.id),
       user: target,
     };
   }
@@ -429,23 +422,24 @@ export class AuthService {
   /**
    * Signs the caller out everywhere.
    *
-   * The staff session is a stateless JWT, so before this existed "log
-   * out" could only mean "the browser forgot its copy" — a token lifted
-   * from a shared terminal, a stolen laptop or an XSS payload kept
-   * working for the rest of its twelve hours and the user had no way to
-   * stop it. Now the account carries a cutoff and every older token is
-   * refused on its next request.
-   *
    * Refused from a borrowed session, and that refusal is the point. An
-   * impersonation token names the *employee* as its subject, so
-   * revoking from inside one would sign the real employee out of their
-   * own shift because the Owner closed a tab — an Owner looking at the
-   * kitchen view must not be able to knock the kitchen offline. The way
-   * out of a borrowed session is to return to your own (the frontend
-   * parks it for exactly this); the borrowed token then expires on its
-   * own within the hour.
+   * impersonation token names the *employee* as its subject, so revoking
+   * from inside one would sign the real employee out of their own shift
+   * because the Owner closed a tab — an Owner looking at the kitchen
+   * view must not be able to knock the kitchen offline. The way out of a
+   * borrowed session is to return to your own; the borrowed token then
+   * expires on its own within the hour and cannot be refreshed.
+   *
+   * `accessToken` is passed so Supabase can be told as well. It is
+   * best-effort: the database cutoff inside revokeSessions is the half
+   * that actually decides whether the outstanding token still works, and
+   * a sign-out must never be preventable by an unreachable third party.
    */
-  async logout(actor: AuthenticatedUser, clientIp?: string): Promise<void> {
+  async logout(
+    actor: AuthenticatedUser,
+    accessToken: string | null,
+    clientIp?: string,
+  ): Promise<void> {
     if (actor.impersonatedBy) {
       throw new ForbiddenException(
         'You are signed in as another account. Return to your own account instead of signing out.',
@@ -453,6 +447,10 @@ export class AuthService {
     }
 
     await this.usersService.revokeSessions(actor.id);
+
+    if (accessToken) {
+      await this.supabase.signOutGlobal(accessToken);
+    }
 
     // Revocation invalidates every outstanding token for this account,
     // so it is the explanation for any 401 that follows on a session
@@ -463,34 +461,34 @@ export class AuthService {
     );
   }
 
-  /**
-   * Mints the session. Every route that hands a staff JWT to a browser
-   * goes through here, which is what makes it the right place to refuse
-   * an unconfirmed address: the account doesn't get a weakened session
-   * or a session that fails at the first guard, it gets no session at
-   * all. EmailVerifiedGuard is the backstop, not the mechanism.
-   *
-   * Safe to name the reason (see EmailNotVerifiedException) — reaching
-   * this line means the caller already presented the right password, or
-   * redeemed a link mailed to the address itself.
-   */
-  login(user: SafeUser): LoginResult {
-    if (!user.emailVerifiedAt) {
-      throw new EmailNotVerifiedException();
-    }
-
-    return {
-      accessToken: this.jwtService.sign(this.payloadFor(user)),
-      user,
-    };
+  /** Where Supabase sends a browser after it confirms an address. */
+  private get verifyRedirectUrl(): string {
+    return `${this.appUrl}/staff/verify-email`;
   }
 
-  private payloadFor(user: SafeUser, actorId?: string): JwtPayload {
-    return {
-      sub: user.id,
-      restaurantId: user.restaurantId,
-      role: user.role,
-      ...(actorId ? { act: actorId } : {}),
-    };
+  /** Where Supabase sends a browser holding a recovery link. */
+  private get resetRedirectUrl(): string {
+    return `${this.appUrl}/staff/reset-password`;
   }
+}
+
+/**
+ * Narrows a Supabase session to the fields a client needs.
+ *
+ * Deliberately not a spread of the whole thing: a Supabase session also
+ * carries its own copy of the user, with `user_metadata` and
+ * `app_metadata` attached, and echoing that back would publish a second
+ * and subtly different picture of who the caller is alongside SafeUser.
+ * One of the two would eventually be read by mistake.
+ */
+function toLoginResult(
+  session: { access_token: string; refresh_token: string; expires_at?: number },
+  user: SafeUser,
+): LoginResult {
+  return {
+    accessToken: session.access_token,
+    refreshToken: session.refresh_token,
+    expiresAt: session.expires_at,
+    user,
+  };
 }

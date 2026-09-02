@@ -12,12 +12,83 @@ import {
   StaffRole,
   SubscriptionStatus,
 } from '@prisma/client';
-import { hashPassword } from '../src/common/utils/password.util';
+import { createClient } from '@supabase/supabase-js';
 import { roleSlotFor } from '../src/users/staff-roles';
 
 const prisma = new PrismaClient({
   adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL }),
 });
+
+// Seeding now writes to two stores: the identity goes to Supabase Auth,
+// the authorization row to Postgres. Uses the service-role key directly
+// rather than the app's SupabaseAdminService, because this script runs
+// outside the Nest DI container.
+const supabase = createClient(
+  requiredEnv('SUPABASE_URL'),
+  requiredEnv('SUPABASE_SERVICE_ROLE_KEY'),
+  { auth: { persistSession: false, autoRefreshToken: false } },
+);
+
+function requiredEnv(name: string): string {
+  const value = process.env[name];
+
+  if (!value) {
+    throw new Error(
+      `${name} is required to seed. Seeding creates Supabase Auth identities, ` +
+        'so it can no longer run against a bare Postgres database.',
+    );
+  }
+
+  return value;
+}
+
+/**
+ * Ensures a Supabase identity exists for an address and returns its id.
+ *
+ * Idempotent in the same spirit as the upsert below: re-running the seed
+ * must not fail on accounts that are already there, and must not reset a
+ * password somebody has since changed. So a taken address is resolved to
+ * its existing id rather than treated as an error.
+ *
+ * Created with `email_confirm: true` — these are `.test` addresses no
+ * mail server will ever deliver to, so there is no confirmation link to
+ * click and an unconfirmed account would be one nobody could sign into.
+ */
+async function ensureAuthUser(email: string, password: string): Promise<string> {
+  const { data, error } = await supabase.auth.admin.createUser({
+    email,
+    password,
+    email_confirm: true,
+  });
+
+  if (!error && data.user) {
+    return data.user.id;
+  }
+
+  const alreadyExists =
+    error?.code === 'email_exists' || error?.code === 'user_already_exists';
+
+  if (!alreadyExists) {
+    throw new Error(`Supabase createUser failed for ${email}: ${error?.message}`);
+  }
+
+  // listUsers takes no email filter, so the existing id comes from
+  // auth.users directly — the same read AccountProvisioningService uses,
+  // and for the same reason.
+  const rows = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT id::text AS id FROM auth.users WHERE lower(email) = lower(${email}) LIMIT 1
+  `;
+
+  const existingId = rows[0]?.id;
+
+  if (!existingId) {
+    throw new Error(
+      `Supabase reports ${email} exists but auth.users has no such row`,
+    );
+  }
+
+  return existingId;
+}
 
 const DEMO_RESTAURANT_NAME = 'Demo Restaurant';
 const DEFAULT_SEED_PASSWORD = 'ChangeMe123!';
@@ -302,12 +373,41 @@ async function main(): Promise<void> {
     // re-seed must never silently reset one somebody has changed. Role,
     // slot and tenancy stay put for the same reason — this repairs the
     // one field that locks an account out, and nothing else.
+    const authUserId = await ensureAuthUser(seedUser.email, seedUser.password);
+
+    // Repairs a row whose id no longer matches its Supabase identity.
+    //
+    // Two ways to get here. The Supabase cutover is the obvious one:
+    // accounts predating it were keyed on an id this database invented,
+    // and there is no identity anywhere with that id — so they cannot
+    // sign in and no amount of updating other columns will change that.
+    // The other is an identity deleted out-of-band in the dashboard and
+    // recreated, which mints a fresh uuid for the same address.
+    //
+    // Either way the pairing is broken and the row is dead weight. The
+    // upsert below cannot fix it, because it matches on email and its
+    // update branch cannot move a primary key. Deleting lets the create
+    // branch rebuild the row against the right id; the restaurant, its
+    // menu and its orders are untouched, since users are children of
+    // restaurants and every other reference to a user is SetNull.
+    const mismatched = await prisma.user.findFirst({
+      where: { email: seedUser.email, id: { not: authUserId } },
+      select: { id: true },
+    });
+
+    if (mismatched) {
+      await prisma.user.delete({ where: { id: mismatched.id } });
+      console.log(
+        `Re-keyed ${seedUser.email}: ${mismatched.id} -> ${authUserId} (Supabase identity)`,
+      );
+    }
+
     const user = await prisma.user.upsert({
       where: { email: seedUser.email },
       update: { emailVerifiedAt: new Date() },
       create: {
+        id: authUserId,
         email: seedUser.email,
-        passwordHash: await hashPassword(seedUser.password),
         name: seedUser.name,
         role: seedUser.role,
         // Must be derived, never hardcoded — it's what the

@@ -1,11 +1,15 @@
 import { User } from '@prisma/client';
 
 /**
- * A User with passwordHash stripped out. Every response that leaves the
- * API — login, /auth/me, and any future user-facing endpoint — must use
- * this shape, never the raw Prisma User.
+ * The publishable shape of a User. Every response that leaves the API —
+ * login, /auth/me, and any future user-facing endpoint — must use this,
+ * never the raw Prisma User.
  *
- * roleSlot is dropped too, for a different reason: it isn't a secret,
+ * There is no longer a passwordHash to strip: credentials live in
+ * Supabase Auth now, and this table holds only authorization facts.
+ * What remains excluded is excluded for the reasons below.
+ *
+ * roleSlot is dropped because it isn't a secret,
  * it's noise. The column exists only so a unique index can express "one
  * account per role, except servers" (see schema.prisma); it always either
  * repeats `role` or is null, and a client that read it instead of `role`
@@ -25,7 +29,7 @@ import { User } from '@prisma/client';
  */
 export type SafeUser = Omit<
   User,
-  'passwordHash' | 'roleSlot' | 'passwordChangedAt' | 'sessionsRevokedAt'
+  'roleSlot' | 'passwordChangedAt' | 'sessionsRevokedAt'
 >;
 
 /**

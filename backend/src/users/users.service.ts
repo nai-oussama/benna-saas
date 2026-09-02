@@ -6,7 +6,8 @@ import {
 } from '@nestjs/common';
 import { Prisma, StaffRole, User } from '@prisma/client';
 import { PrismaService } from '../database';
-import { hashPassword } from '../common/utils/password.util';
+import { AccountProvisioningService } from '../auth/account-provisioning.service';
+import { SupabaseAdminService } from '../auth/supabase/supabase-admin.service';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { CreateStaffUserDto } from './dto/create-staff-user.dto';
 import { SafeUser, toSafeUser } from './safe-user';
@@ -104,77 +105,6 @@ function isRoleTakenViolation(
 }
 
 /**
- * Frees an email address that an *unverified* signup is sitting on.
- *
- * Registration is open to anyone, and until now the first person to
- * type an address owned it forever. Someone could register
- * `owner@a-real-restaurant.test`, never open the mailbox, and the real
- * owner could never sign up: their attempt found the address taken and
- * — worse — mailed them the verification link belonging to the
- * squatter's account. A victim who clicked it would confirm the
- * attacker's restaurant, under the attacker's password, on the victim's
- * own address.
- *
- * The fix is to stop treating an unconfirmed signup as ownership. Only
- * a verified account owns an address; an unverified one is an unproven
- * request, and a later request from someone who can actually read that
- * mailbox supersedes it. Nothing of value is destroyed, because an
- * unverified Owner cannot sign in at all (see AuthService.login) and so
- * cannot have created a table, a menu or an order.
- *
- * Three things make this safe to do silently:
- *
- *   - Only a self-service OWNER row is ever replaced. Staff accounts are
- *     created already-verified (see createStaffUser), so they never
- *     match, and SYSTEM_ADMIN has no restaurant to remove.
- *   - The caller's response is unchanged either way — a replaced signup
- *     and a brand-new one both answer "check your inbox" — so this adds
- *     no way to tell whether an address was taken. See
- *     AuthService.register.
- *   - Trial claims written for the abandoned restaurant go with it.
- *     TrialClaim.restaurantId is SetNull precisely so evidence outlives
- *     a deleted restaurant, which is right for a business that used its
- *     trial and exactly wrong here: the squatter's claims match the real
- *     owner on OWNER_EMAIL, so leaving them would let an attacker burn
- *     a stranger's free trial by registering their address once.
- *
- * The tradeoff accepted: a genuine signup that has not yet clicked its
- * link can be displaced by someone re-registering the same address. The
- * displacer gains nothing (they still cannot verify a mailbox they do
- * not control) and the real owner simply registers again, which is a far
- * better failure than an address locked away permanently.
- */
-async function releaseUnverifiedRegistration(
-  tx: Prisma.TransactionClient,
-  email: string,
-): Promise<void> {
-  const existing = await tx.user.findUnique({
-    where: { email },
-    select: { emailVerifiedAt: true, restaurantId: true, role: true },
-  });
-
-  // Nothing there, or a confirmed account that genuinely owns the
-  // address — leave it alone and let the unique index reject the insert,
-  // which the caller turns into the same uniform answer as ever.
-  if (
-    !existing ||
-    existing.emailVerifiedAt ||
-    existing.role !== StaffRole.OWNER ||
-    !existing.restaurantId
-  ) {
-    return;
-  }
-
-  await tx.trialClaim.deleteMany({
-    where: { restaurantId: existing.restaurantId },
-  });
-
-  // Cascades to the Owner row and the subscription (see schema.prisma),
-  // which is why the user is not deleted separately.
-  await tx.restaurant.delete({ where: { id: existing.restaurantId } });
-}
-
-/**
  * Staff accounts: the lookups AuthModule needs to authenticate, plus
  * employee management (the Manager/Owner "Manage employees" permission)
  * and the tenant+Owner pair created by self-service registration.
@@ -189,6 +119,8 @@ export class UsersService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly subscriptions: SubscriptionsService,
+    private readonly supabase: SupabaseAdminService,
+    private readonly provisioning: AccountProvisioningService,
   ) {}
 
   findByEmail(email: string): Promise<User | null> {
@@ -219,40 +151,34 @@ export class UsersService {
   }
 
   /**
-   * Self-service sign-up. The restaurant and its Owner are created in a
-   * single transaction: an Owner with no restaurant can't log into
-   * anything useful, and a restaurant with no Owner is unreachable — a
-   * half-applied signup would leave orphaned rows behind either way.
+   * The Postgres half of self-service sign-up: the restaurant, its
+   * Owner, and the trial, in a single transaction. An Owner with no
+   * restaurant can't reach anything useful and a restaurant with no
+   * Owner is unreachable, so a half-applied signup would leave orphaned
+   * rows either way.
    *
-   * The new Owner is left unverified (emailVerifiedAt stays null), which
-   * is what keeps them out of everything until they click the link —
-   * see EmailVerifiedGuard.
+   * `authUserId` is the Supabase identity created a moment earlier, and
+   * becomes this row's primary key. The pairing of the two writes — and
+   * undoing the identity if this transaction fails — belongs to
+   * AccountProvisioningService.withAuthUser, which is the only thing
+   * that should call this.
+   *
+   * The new Owner is left unverified (emailVerifiedAt stays null).
+   * Supabase will not open a session for an unconfirmed address, and
+   * EmailVerifiedGuard is the backstop behind that.
    *
    * A taken email raises EmailAlreadyRegisteredError rather than an
    * HttpException, because the caller must *not* turn it into a distinct
    * response: this is the one endpoint a stranger can use to ask "does
    * this address have an account?". AuthService.register decides what to
    * say, and says the same thing either way.
-   *
-   * The password is hashed before the insert is attempted, so the
-   * expensive part of the request happens on the duplicate path too. A
-   * bcrypt round is far and away the dominant cost here; skipping it
-   * when the email is taken would make the timing alone answer the
-   * question the uniform response refuses to.
    */
   async registerRestaurantOwner(
     dto: RegisterRestaurantOwnerInput,
+    authUserId: string,
   ): Promise<SafeUser> {
-    const passwordHash = await hashPassword(dto.password);
-
     try {
       const owner = await this.prisma.$transaction(async (tx) => {
-        // An unverified signup holds no claim on the address (see
-        // releaseUnverifiedRegistration). Runs inside the same
-        // transaction as the create below, so the address is never
-        // briefly free for a third registration to take.
-        await releaseUnverifiedRegistration(tx, dto.email);
-
         const restaurant = await tx.restaurant.create({
           data: {
             name: dto.restaurantName,
@@ -264,9 +190,9 @@ export class UsersService {
 
         const user = await tx.user.create({
           data: {
+            id: authUserId,
             restaurantId: restaurant.id,
             email: dto.email,
-            passwordHash,
             name: dto.name,
             role: StaffRole.OWNER,
             roleSlot: roleSlotFor(StaffRole.OWNER),
@@ -315,6 +241,18 @@ export class UsersService {
     }
   }
 
+  /**
+   * The Postgres half of creating an employee account. Same contract as
+   * registerRestaurantOwner: `authUserId` is the Supabase identity, and
+   * the caller (AccountProvisioningService.withAuthUser) undoes it if
+   * this throws.
+   *
+   * That compensation matters more here than it looks. The role-slot
+   * collision below — "this restaurant already has a Manager" — is a
+   * *normal* outcome that two Owners clicking at once can produce, and
+   * without the wrapper the losing request would 409 correctly while
+   * leaving a Supabase identity holding that email address forever.
+   */
   async createStaffUser(
     restaurantId: string,
     dto: CreateStaffUserDto,
@@ -328,30 +266,52 @@ export class UsersService {
       throw new NotFoundException(`Restaurant ${restaurantId} not found`);
     }
 
+    // Checked before the identity is created, so the common "this
+    // restaurant already has a Manager" case never reaches Supabase at
+    // all. The index behind assertRoleUnfilled is still what actually
+    // guarantees it under concurrency, and the loser of that race is
+    // caught below — with its identity cleaned up by withAuthUser.
     await this.assertRoleUnfilled(restaurantId, dto.role);
 
-    const passwordHash = await hashPassword(dto.password);
+    return this.provisioning.withAuthUser(
+      {
+        email: dto.email,
+        password: dto.password,
+        // Confirmed outright, and no mail sent — see the comment on
+        // emailVerifiedAt below for why this account must not depend on
+        // a reachable inbox.
+        emailConfirm: true,
+      },
+      (authUserId) => this.insertStaffUser(restaurantId, dto, authUserId),
+    );
+  }
 
+  private async insertStaffUser(
+    restaurantId: string,
+    dto: CreateStaffUserDto,
+    authUserId: string,
+  ): Promise<SafeUser> {
     try {
       const user = await this.prisma.user.create({
         data: {
+          id: authUserId,
           restaurantId,
           email: dto.email,
-          passwordHash,
           name: dto.name,
           role: dto.role,
           roleSlot: roleSlotFor(dto.role),
-          // Verified on creation, unlike a self-service Owner. The gate
-          // exists to stop a stranger conjuring a tenant out of an
-          // address they don't own; nobody reaches this method without
-          // an authenticated Owner or Manager of *this* restaurant
-          // already having decided the account should exist, so there is
-          // no stranger to stop. Requiring a click here would instead
-          // strand the accounts most likely to be pointed at a shared or
-          // placeholder mailbox — the single Kitchen Staff and Manager
-          // logins a whole shift signs into (see staff-roles.ts) — with
-          // no way in, since the Owner sets their password by hand
-          // rather than mailing them anything.
+          // Stamped confirmed on creation, unlike a self-service Owner,
+          // and the Supabase identity is created with `email_confirm:
+          // true` to match. The gate exists to stop a stranger conjuring
+          // a tenant out of an address they don't own; nobody reaches
+          // this method without an authenticated Owner or Manager of
+          // *this* restaurant already having decided the account should
+          // exist, so there is no stranger to stop. Requiring a click
+          // here would instead strand the accounts most likely to be
+          // pointed at a shared or placeholder mailbox — the single
+          // Kitchen Staff and Manager logins a whole shift signs into
+          // (see staff-roles.ts) — with no way in, since the Owner sets
+          // their password by hand rather than mailing them anything.
           emailVerifiedAt: new Date(),
         },
       });
@@ -366,19 +326,33 @@ export class UsersService {
    * Replaces a password, wherever the authority to do so came from — a
    * redeemed reset link, or an Owner setting one for an employee.
    *
-   * `passwordChangedAt` is stamped in the same write, which is what
-   * evicts sessions: every JWT issued before this instant stops being
-   * accepted on its next request (see JwtStrategy). Without it, "reset
-   * the password" would lock nobody out — whoever was already signed in
-   * with the old one would simply carry on for the rest of the token's
-   * 12 hours, which is precisely the person a reset is usually aimed at.
+   * Three writes, and all three are load-bearing:
+   *
+   *   1. Supabase gets the new password, because that is where
+   *      credentials live now.
+   *   2. Every session is revoked, so the refresh token belonging to
+   *      whoever was signed in with the *old* password cannot mint a
+   *      fresh access token afterwards.
+   *   3. `passwordChangedAt` is stamped, which rejects the access token
+   *      already in their hands — Supabase cannot revoke that one, and
+   *      it stays valid until its own `exp`.
+   *
+   * Drop (2) and a reset stops evicting anybody after the first token
+   * expiry. Drop (3) and it fails to evict them for up to an hour.
+   * Between them they are what makes "reset the password" mean
+   * something, which is usually the entire point of doing it.
+   *
+   * Ordered so that a failure part-way leaves the account *more*
+   * locked down rather than less: the password changes first, so even
+   * if revocation then fails the old password no longer works.
    */
   async setPassword(id: string, newPassword: string): Promise<SafeUser> {
-    const passwordHash = await hashPassword(newPassword);
+    await this.supabase.updatePassword(id, newPassword);
+    await this.supabase.revokeAllSessions(id);
 
     const user = await this.prisma.user.update({
       where: { id },
-      data: { passwordHash, passwordChangedAt: new Date() },
+      data: { passwordChangedAt: new Date() },
     });
 
     return toSafeUser(user);
@@ -387,19 +361,25 @@ export class UsersService {
   /**
    * Signs every live session for this account out.
    *
-   * Stamps the cutoff JwtStrategy already consults, which is what turns
-   * a stateless token into a revocable one without adding a session
-   * table or a denylist: no token is tracked, but every token older than
-   * this instant is refused on its next request, over REST and over the
-   * WebSocket alike.
+   * Both halves, for the reasons set out on setPassword above: kill the
+   * Supabase sessions so nothing can be refreshed, and stamp the cutoff
+   * so the access token already issued is refused on its next request —
+   * over REST and over the WebSocket alike.
    *
-   * Deliberately account-wide rather than per-token. A JWT here carries
-   * no `jti`, so there is nothing to revoke individually — and "sign me
-   * out" from a device someone may have just walked off with is far
-   * better served by ending all of them than by ending the one the
-   * thief is not holding.
+   * The stamp goes last and is the load-bearing half: it is
+   * transactional, and it is what the request path actually consults.
+   * Revocation is the half that stops renewal, and a failure there
+   * leaves the caller no worse off than a sign-out that only cleared
+   * their browser.
+   *
+   * Deliberately account-wide rather than per-session. "Sign me out"
+   * from a device someone may have just walked off with is far better
+   * served by ending all of them than by ending the one the thief is
+   * not holding.
    */
   async revokeSessions(id: string): Promise<void> {
+    await this.supabase.revokeAllSessions(id);
+
     await this.prisma.user.update({
       where: { id },
       data: { sessionsRevokedAt: new Date() },
@@ -427,6 +407,23 @@ export class UsersService {
     return toSafeUser(user);
   }
 
+  /**
+   * Removes an employee account from both stores.
+   *
+   * The Supabase identity has to go too. `auth.users.email` is unique
+   * across the whole project, so leaving it behind would keep the
+   * address permanently taken: a restaurant that fires a server and
+   * later rehires them — or simply mistypes an address and deletes the
+   * account to fix it — could never reuse that email again, and the
+   * error they would get is "already registered" for an account nobody
+   * can see.
+   *
+   * Postgres first, Supabase second, for the same reason as
+   * AccountProvisioningService.reclaimEmail: if the Postgres delete
+   * fails nothing has changed, and if the Supabase delete fails what is
+   * left is an identity with no row here — which cannot authenticate,
+   * and which the next registration for that address reclaims.
+   */
   async removeStaffUser(restaurantId: string, id: string): Promise<SafeUser> {
     const user = await this.prisma.user.findUnique({ where: { id } });
 
@@ -437,6 +434,7 @@ export class UsersService {
     }
 
     await this.prisma.user.delete({ where: { id } });
+    await this.supabase.deleteUser(id);
 
     return toSafeUser(user);
   }

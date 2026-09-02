@@ -1,4 +1,3 @@
-import { ConfigService } from '@nestjs/config';
 import {
   ConnectedSocket,
   MessageBody,
@@ -7,14 +6,11 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { parse as parseCookie } from 'cookie';
-import * as jwt from 'jsonwebtoken';
 import { Server, Socket } from 'socket.io';
-import {
-  isIssuedBeforeCutoff,
-  JwtPayload,
-  STAFF_TOKEN_ALGORITHM,
-} from '../auth/strategies/jwt.strategy';
-import { AppConfig, parseCorsOrigin } from '../config/configuration';
+import { isIssuedBeforeCutoff } from '../auth/session-cutoff';
+import type { VerifiedStaffToken } from '../auth/supabase/staff-token-verifier.service';
+import { StaffTokenVerifier } from '../auth/supabase/staff-token-verifier.service';
+import { parseCorsOrigin } from '../config/configuration';
 import { CustomerSessionService } from '../customer-session/customer-session.service';
 import { PrismaService } from '../database';
 
@@ -88,35 +84,28 @@ export class RealtimeGateway {
   @WebSocketServer()
   server: Server;
 
-  private readonly jwtSecret: string;
-
   constructor(
-    configService: ConfigService<AppConfig, true>,
+    private readonly staffTokens: StaffTokenVerifier,
     private readonly customerSession: CustomerSessionService,
     private readonly prisma: PrismaService,
-  ) {
-    this.jwtSecret = configService.get('jwt.secret', { infer: true });
-  }
+  ) {}
 
   @SubscribeMessage('kitchen:subscribe')
   async handleKitchenSubscribe(
     @ConnectedSocket() client: Socket,
     @MessageBody() body: KitchenSubscribeBody,
   ): Promise<void> {
-    let payload: JwtPayload;
+    let claims: VerifiedStaffToken;
 
     try {
-      payload = jwt.verify(body.token, this.jwtSecret, {
-        algorithms: [STAFF_TOKEN_ALGORITHM],
-      }) as JwtPayload;
+      // The same verifier the REST path uses, so a Supabase token and an
+      // impersonation token are both accepted here exactly as they are
+      // there — and neither can be accepted here after being rejected
+      // there. Previously this was an inline `jwt.verify` with its own
+      // copy of the secret and the algorithm, which is precisely the
+      // arrangement that lets two code paths quietly disagree.
+      claims = await this.staffTokens.verify(body.token);
     } catch {
-      client.emit('error', { message: 'Invalid or expired staff token' });
-      return;
-    }
-
-    // Same non-disclosure principle as REST tenant-scoping: a token for
-    // the wrong restaurant is rejected identically to an invalid one.
-    if (payload.restaurantId !== body.restaurantId) {
       client.emit('error', { message: 'Invalid or expired staff token' });
       return;
     }
@@ -133,7 +122,7 @@ export class RealtimeGateway {
     //
     // The room is joined once and then streams indefinitely, so this is
     // the only moment there is to ask.
-    if (!(await this.isLiveStaffSession(payload))) {
+    if (!(await this.isLiveStaffSession(claims, body.restaurantId))) {
       client.emit('error', { message: 'Invalid or expired staff token' });
       return;
     }
@@ -152,9 +141,12 @@ export class RealtimeGateway {
    * payload: the claim records where the user was when the token was
    * signed, not where they are now.
    */
-  private async isLiveStaffSession(payload: JwtPayload): Promise<boolean> {
+  private async isLiveStaffSession(
+    claims: VerifiedStaffToken,
+    restaurantId: string,
+  ): Promise<boolean> {
     const user = await this.prisma.user.findUnique({
-      where: { id: payload.sub },
+      where: { id: claims.sub },
       select: {
         restaurantId: true,
         passwordChangedAt: true,
@@ -162,7 +154,14 @@ export class RealtimeGateway {
       },
     });
 
-    if (!user || user.restaurantId !== payload.restaurantId) {
+    // The restaurant is compared against the *row*, never a claim.
+    // Supabase tokens carry no restaurantId at all now, which removes
+    // the question of whether to trust one: a staff member moved
+    // between restaurants loses this feed on their next subscribe.
+    //
+    // Same non-disclosure principle as REST tenant-scoping — a token for
+    // the wrong restaurant is refused identically to an invalid one.
+    if (!user || user.restaurantId !== restaurantId) {
       return false;
     }
 
@@ -170,8 +169,8 @@ export class RealtimeGateway {
     // session the user has signed out of must not keep streaming live
     // orders over a socket it opened beforehand.
     return (
-      !isIssuedBeforeCutoff(payload.iat, user.passwordChangedAt) &&
-      !isIssuedBeforeCutoff(payload.iat, user.sessionsRevokedAt)
+      !isIssuedBeforeCutoff(claims.issuedAtSeconds, user.passwordChangedAt) &&
+      !isIssuedBeforeCutoff(claims.issuedAtSeconds, user.sessionsRevokedAt)
     );
   }
 
