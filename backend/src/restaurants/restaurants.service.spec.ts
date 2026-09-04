@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { Logger, NotFoundException } from '@nestjs/common';
 import { Restaurant } from '@prisma/client';
 import { PrismaService } from '../database';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -35,6 +35,12 @@ function buildPrismaMock() {
     delete: jest.fn(),
   };
 
+  // remove() clears the restaurant's orders before deleting it, so the
+  // transaction has to expose that delegate too — see the ordering test.
+  const order = {
+    deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+  };
+
   // create() now writes the restaurant and provisions its subscription
   // together (see RestaurantsService.create), so the client needs a
   // transaction. It is a pass-through here — the assertions below still
@@ -42,11 +48,15 @@ function buildPrismaMock() {
   // transaction is genuinely atomic is a property of Prisma rather than
   // something a mock can prove.
   const $transaction = jest.fn(
-    (callback: (tx: { restaurant: typeof restaurant }) => unknown) =>
-      callback({ restaurant }),
+    (
+      callback: (tx: {
+        restaurant: typeof restaurant;
+        order: typeof order;
+      }) => unknown,
+    ) => callback({ restaurant, order }),
   );
 
-  return { restaurant, $transaction };
+  return { restaurant, order, $transaction };
 }
 
 /**
@@ -62,6 +72,17 @@ function stubSubscriptions() {
 }
 
 describe('RestaurantsService', () => {
+  // remove() reports what it destroyed, deliberately and loudly. Silenced
+  // so the run says only what actually went wrong.
+  beforeAll(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation();
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+  });
+
+  afterAll(() => {
+    jest.restoreAllMocks();
+  });
+
   it('creates a restaurant', async () => {
     const prisma = buildPrismaMock();
     const restaurant = buildRestaurant();
@@ -193,6 +214,45 @@ describe('RestaurantsService', () => {
       expect(prisma.restaurant.delete).toHaveBeenCalledWith({
         where: { id: 'restaurant-1' },
       });
+    });
+
+    /**
+     * The regression this exists for.
+     *
+     * Deleting the restaurant on its own fails with
+     * `order_items_menuItemId_fkey`: `menu_items` cascade from the
+     * restaurant, `order_items` reference them under `Restrict`, and
+     * Restrict is checked immediately — so it fires even though those
+     * same rows were about to be removed by the `orders` cascade a
+     * moment later.
+     *
+     * Clearing the orders first is what avoids it, and *first* is the
+     * entire point: the same two statements in the opposite order fail
+     * exactly as the one-liner did. Hence the ordering assertion rather
+     * than two independent "was called" checks.
+     */
+    it('clears the restaurant’s orders before deleting it, in one transaction', async () => {
+      const prisma = buildPrismaMock();
+      prisma.restaurant.findUnique.mockResolvedValue(buildRestaurant());
+      prisma.order.deleteMany.mockResolvedValue({ count: 3 });
+      const service = new RestaurantsService(
+        prisma as unknown as PrismaService,
+        stubSubscriptions(),
+      );
+
+      await service.remove('restaurant-1');
+
+      expect(prisma.order.deleteMany).toHaveBeenCalledWith({
+        where: { restaurantId: 'restaurant-1' },
+      });
+      expect(prisma.order.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(
+        prisma.restaurant.delete.mock.invocationCallOrder[0],
+      );
+
+      // Both inside the same transaction: a half-finished teardown that
+      // destroyed the orders and then failed to remove the restaurant
+      // would leave a live tenant with its history gone.
+      expect(prisma.$transaction).toHaveBeenCalled();
     });
   });
 });

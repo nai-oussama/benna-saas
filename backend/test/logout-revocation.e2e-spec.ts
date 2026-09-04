@@ -18,6 +18,47 @@ import {
  * "this browser forgot its copy" — a token lifted from a shared terminal
  * kept working for the rest of its twelve hours. These cover the cutoff
  * that makes signing out actually end a session.
+ *
+ * ---
+ *
+ * KNOWN ISSUE (2026-09-04): this suite is flaky, and the flake is real
+ * — it is pointing at a genuine gap rather than at bad test hygiene.
+ *
+ * Symptom: 3–4 of these 8 tests fail intermittently, and the failures
+ * invert between runs. Sometimes `expected 401, got 200` (a revoked
+ * token still works); sometimes `expected 200, got 401` (a freshly
+ * issued token is refused).
+ *
+ * Suspected mechanism: `isIssuedBeforeCutoff` compares at whole-second
+ * resolution, because that is all a JWT's `iat` carries, and it
+ * deliberately lets a token issued in the *same* second as the cutoff
+ * survive — otherwise a password reset would reject the very session it
+ * just handed back (see session-cutoff.ts, and the boundary case in
+ * session-cutoff.spec.ts). `crossSecondBoundary()` below exists to keep
+ * the fixtures out of that window, but under load the revoke and the
+ * token issue can still land in the same second, and the grace window
+ * then swallows a revocation the test is asserting.
+ *
+ * What is NOT the cause, both checked rather than assumed:
+ *
+ *   - It is not the Supabase Auth migration. The whole working tree was
+ *     stashed and the suite failed identically against the pre-migration
+ *     baseline.
+ *   - It is not the restaurant-deletion fix that landed alongside this
+ *     note; that touches no auth code.
+ *
+ * Why it matters beyond CI noise: the same second-resolution comparison
+ * runs in production, in SupabaseAuthStrategy and in the WebSocket
+ * gateway's isLiveStaffSession. A logout that lands in the same second
+ * as a token issue leaves that token valid until its own `exp`. The
+ * window is small and needs a race to hit, but it is the exact window
+ * this feature exists to close.
+ *
+ * If you pick this up: the fix is probably not to widen the test's
+ * waits. Consider whether the cutoff should be stored with sub-second
+ * precision and compared against `iat` with an explicit tolerance, so
+ * the grace window is a deliberate quantity rather than a rounding
+ * artifact.
  */
 describe('Staff logout and token revocation (e2e)', () => {
   let app: INestApplication<App>;

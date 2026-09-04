@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { Prisma, Restaurant } from '@prisma/client';
 import { PrismaService } from '../database';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
@@ -7,6 +7,8 @@ import { UpdateRestaurantDto } from './dto/update-restaurant.dto';
 
 @Injectable()
 export class RestaurantsService {
+  private readonly logger = new Logger(RestaurantsService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly subscriptions: SubscriptionsService,
@@ -78,9 +80,66 @@ export class RestaurantsService {
     });
   }
 
+  /**
+   * Removes a restaurant and everything that belongs to it.
+   *
+   * The orders are deleted explicitly, first, and that one extra
+   * statement is the whole reason this method is not a one-liner.
+   *
+   * Deleting the restaurant on its own fails with
+   * `order_items_menuItemId_fkey`. The path is indirect: `menu_items`
+   * cascade from the restaurant, `order_items` reference `menu_items`
+   * under `onDelete: Restrict`, and Restrict is checked *immediately* —
+   * so it fires even though those same `order_items` were about to be
+   * removed anyway by the `orders` cascade a moment later. It is a
+   * statement-ordering artifact rather than a real conflict.
+   *
+   * Removing the orders up front resolves it: `order_items` cascade away
+   * with their orders, which leaves nothing pointing at `menu_items` by
+   * the time those are reached.
+   *
+   * Three alternatives were considered and rejected:
+   *
+   *   - **`onDelete: NoAction` on that FK.** The obvious fix, since
+   *     NoAction defers its check to end-of-statement. Measured against
+   *     a real database: still blocked. It does not work.
+   *   - **`onDelete: Cascade`.** Would destroy order lines whenever any
+   *     menu item is hard-deleted — ordinary menu management, not just
+   *     teardown. A data-loss regression to fix an admin operation.
+   *   - **`onDelete: SetNull`.** Needs `menuItemId` made nullable,
+   *     changing the column's meaning for every reader, and drops the
+   *     analytics link on every deletion path rather than this one.
+   *
+   * All three weaken a constraint that is doing its job: it still blocks
+   * hard-deleting a single menu item that appears on a past order, which
+   * is what it was written for (see the comment on OrderItem.menuItem).
+   *
+   * No new policy is invented here. `Restaurant.orders` is already
+   * `onDelete: Cascade`, so the schema has long since decided that
+   * removing a restaurant destroys its order history; this only performs
+   * that in an order Postgres can execute. The count is logged first
+   * because financial history disappearing deserves better than silence
+   * — and because this route is irreversible: there is no `deletedAt` on
+   * Restaurant, so nothing here is recoverable afterwards.
+   */
   async remove(id: string): Promise<void> {
-    await this.findOneOrThrow(id);
+    const restaurant = await this.findOneOrThrow(id);
 
-    await this.prisma.restaurant.delete({ where: { id } });
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.order.deleteMany({
+        where: { restaurantId: id },
+      });
+
+      if (count > 0) {
+        this.logger.warn(
+          `Deleting restaurant ${id} (${restaurant.name}) destroyed ${count} ` +
+            `order(s) and their line items. This is not recoverable.`,
+        );
+      }
+
+      await tx.restaurant.delete({ where: { id } });
+    });
+
+    this.logger.log(`Restaurant deleted: ${id} (${restaurant.name})`);
   }
 }

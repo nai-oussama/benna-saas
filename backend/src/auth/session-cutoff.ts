@@ -15,6 +15,16 @@
  * fresh token handed back by the reset itself, whose `iat` truncates to
  * just before the millisecond-precise timestamp that triggered it.
  *
+ * KNOWN ISSUE (2026-09-04): that grace window is wider than it looks.
+ * A sign-out and a token issued in the same second leave the token
+ * valid until its own `exp` — the exact window this is meant to close.
+ * It needs a race to hit, but test/logout-revocation.e2e-spec.ts hits it
+ * often enough to fail intermittently in both directions; see the note
+ * at the top of that file for the investigation and a suggested fix
+ * (sub-second cutoffs compared with an explicit tolerance, rather than a
+ * grace window that is really a rounding artifact). Confirmed unrelated
+ * to the Supabase Auth migration.
+ *
  * ---
  *
  * **This is necessary but no longer sufficient, and the difference
