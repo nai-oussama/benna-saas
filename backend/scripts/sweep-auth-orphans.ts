@@ -176,10 +176,14 @@ async function main(): Promise<void> {
     findRowOnlyOrphans(minAgeMinutes),
   ]);
 
-  console.log(`\nAuth-only orphans (identity with no users row): ${authOnly.length}`);
+  console.log(
+    `\nAuth-only orphans (identity with no users row): ${authOnly.length}`,
+  );
   authOnly.forEach((orphan) => console.log(describe(orphan)));
 
-  console.log(`\nRow-only orphans (users row with no identity): ${rowOnly.length}`);
+  console.log(
+    `\nRow-only orphans (users row with no identity): ${rowOnly.length}`,
+  );
   rowOnly.forEach((orphan) => console.log(describe(orphan)));
 
   if (rowOnly.length > 0) {
@@ -211,15 +215,21 @@ async function main(): Promise<void> {
     const { error } = await supabase.auth.admin.deleteUser(orphan.id);
 
     if (error) {
-      failures.push(`${orphan.id} (${orphan.email ?? 'no address'}): ${error.message}`);
+      failures.push(
+        `${orphan.id} (${orphan.email ?? 'no address'}): ${error.message}`,
+      );
       continue;
     }
 
     deleted += 1;
-    console.log(`Deleted identity ${orphan.id} (${orphan.email ?? 'no address'})`);
+    console.log(
+      `Deleted identity ${orphan.id} (${orphan.email ?? 'no address'})`,
+    );
   }
 
-  console.log(`\nDeleted ${deleted} of ${authOnly.length} auth-only orphan(s).`);
+  console.log(
+    `\nDeleted ${deleted} of ${authOnly.length} auth-only orphan(s).`,
+  );
 
   if (failures.length > 0) {
     console.error(`\n${failures.length} deletion(s) failed:`);
