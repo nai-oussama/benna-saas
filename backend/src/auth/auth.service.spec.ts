@@ -1,547 +1,526 @@
 import {
   BadRequestException,
   ForbiddenException,
+  Logger,
   UnauthorizedException,
 } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
-import { AuthTokenType, StaffRole, User } from '@prisma/client';
-import {
-  EMAIL_NOT_VERIFIED_CODE,
-  EmailNotVerifiedException,
-} from '../common/exceptions/email-not-verified.exception';
-import { hashPassword } from '../common/utils/password.util';
+import { ConfigService } from '@nestjs/config';
+import { StaffRole, User } from '@prisma/client';
+import { EmailNotVerifiedException } from '../common/exceptions/email-not-verified.exception';
+import { AppConfig } from '../config/configuration';
 import { MailService } from '../mail/mail.service';
-import { AuthenticatedUser, SafeUser } from '../users/safe-user';
+import { AuthenticatedUser, SafeUser, toSafeUser } from '../users/safe-user';
 import {
   EmailAlreadyRegisteredError,
   UsersService,
 } from '../users/users.service';
+import { AccountProvisioningService } from './account-provisioning.service';
 import { AuthService } from './auth.service';
-import { AuthTokensService } from './auth-tokens.service';
+import { RegisterDto } from './dto/register.dto';
+import { ImpersonationTokenService } from './impersonation-token.service';
+import {
+  SupabaseAdminService,
+  SupabaseEmailNotConfirmedError,
+  SupabaseEmailTakenError,
+  SupabaseInvalidCredentialsError,
+} from './supabase/supabase-admin.service';
+
+const APP_URL = 'https://app.example.test';
 
 describe('AuthService', () => {
-  const password = 'correct-horse-battery-staple';
   const verifiedAt = new Date('2026-01-02');
-  let user: User;
-  let safeUser: SafeUser;
+
+  const user: User = {
+    id: 'user-1',
+    restaurantId: 'restaurant-1',
+    email: 'manager@example.test',
+    name: 'Test Manager',
+    role: StaffRole.MANAGER,
+    roleSlot: StaffRole.MANAGER,
+    emailVerifiedAt: verifiedAt,
+    passwordChangedAt: null,
+    sessionsRevokedAt: null,
+    createdAt: new Date('2026-01-01'),
+    updatedAt: new Date('2026-01-01'),
+  };
+
+  const safeUser: SafeUser = toSafeUser(user);
   /** The state a self-service sign-up leaves behind: real account, no
    * confirmed address, and therefore no way in. */
-  let unverifiedUser: SafeUser;
+  const unverifiedUser: SafeUser = { ...safeUser, emailVerifiedAt: null };
 
-  beforeAll(async () => {
-    const passwordHash = await hashPassword(password);
-    user = {
-      id: 'user-1',
-      restaurantId: 'restaurant-1',
-      email: 'manager@example.test',
-      passwordHash,
-      name: 'Test Manager',
-      role: StaffRole.MANAGER,
-      roleSlot: StaffRole.MANAGER,
-      emailVerifiedAt: verifiedAt,
-      passwordChangedAt: null,
-      sessionsRevokedAt: null,
-      createdAt: new Date('2026-01-01'),
-      updatedAt: new Date('2026-01-01'),
-    };
-    safeUser = {
-      id: user.id,
-      restaurantId: user.restaurantId,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      emailVerifiedAt: verifiedAt,
-      createdAt: user.createdAt,
-      updatedAt: user.updatedAt,
-    };
-    unverifiedUser = { ...safeUser, emailVerifiedAt: null };
-  });
-
-  interface Mocks {
-    service: AuthService;
-    jwtService: { sign: jest.Mock };
-    usersService: {
-      findByEmail: jest.Mock;
-      registerRestaurantOwner: jest.Mock;
-      setPassword: jest.Mock;
-      markEmailVerified: jest.Mock;
-    };
-    authTokens: {
-      issue: jest.Mock;
-      consume: jest.Mock;
-      invalidateAll: jest.Mock;
-    };
-    mailService: {
-      sendEmailVerification: jest.Mock;
-      sendPasswordReset: jest.Mock;
-      sendAccountExistsNotice: jest.Mock;
+  /**
+   * What the Auth API hands back on a successful sign-in. Only the
+   * fields this service reads are modelled — notably `user.id`, which
+   * is what it looks our own row up by, and `email_confirmed_at`, which
+   * is taken from here rather than from the access token because the
+   * token has no such claim (and the one it does have is user-writable).
+   */
+  function supabaseSession(
+    overrides: { emailConfirmedAt?: string | null } = {},
+  ) {
+    return {
+      access_token: 'supabase.access.token',
+      refresh_token: 'supabase-refresh-token',
+      expires_at: 1_800_000_000,
+      user: {
+        id: user.id,
+        email_confirmed_at:
+          overrides.emailConfirmedAt === undefined
+            ? verifiedAt.toISOString()
+            : overrides.emailConfirmedAt,
+      },
     };
   }
 
-  function buildService(foundUser: User | null): Mocks {
+  function buildService(
+    overrides: {
+      foundById?: User | null;
+      foundByEmail?: User | null;
+    } = {},
+  ) {
     const usersService = {
-      findByEmail: jest.fn().mockResolvedValue(foundUser),
-      // Registration produces an *unverified* Owner — the whole subject
-      // of the register tests below.
+      findById: jest
+        .fn()
+        .mockResolvedValue(
+          overrides.foundById === undefined ? user : overrides.foundById,
+        ),
+      findByEmail: jest
+        .fn()
+        .mockResolvedValue(
+          overrides.foundByEmail === undefined ? user : overrides.foundByEmail,
+        ),
       registerRestaurantOwner: jest.fn().mockResolvedValue(unverifiedUser),
       setPassword: jest.fn().mockResolvedValue(safeUser),
       markEmailVerified: jest.fn().mockResolvedValue(safeUser),
+      revokeSessions: jest.fn().mockResolvedValue(undefined),
     };
-    const jwtService = { sign: jest.fn().mockReturnValue('signed.jwt.token') };
-    const authTokens = {
-      issue: jest
-        .fn()
-        .mockResolvedValue({ token: 'raw-token', expiresAt: new Date() }),
-      consume: jest.fn().mockResolvedValue('user-1'),
-      invalidateAll: jest.fn().mockResolvedValue(undefined),
+
+    const supabase = {
+      signInWithPassword: jest.fn().mockResolvedValue(supabaseSession()),
+      resendConfirmationEmail: jest.fn().mockResolvedValue(true),
+      sendPasswordResetEmail: jest.fn().mockResolvedValue(true),
+      signOutGlobal: jest.fn().mockResolvedValue(undefined),
     };
+
+    const provisioning = {
+      reclaimEmail: jest.fn().mockResolvedValue(undefined),
+      withAuthUser: jest.fn(
+        (_input: unknown, work: (authUserId: string) => Promise<unknown>) =>
+          work('auth-user-1'),
+      ),
+    };
+
+    const impersonationTokens = {
+      sign: jest.fn().mockResolvedValue('impersonation.token'),
+    };
+
     const mailService = {
-      sendEmailVerification: jest.fn().mockResolvedValue(true),
-      sendPasswordReset: jest.fn().mockResolvedValue(true),
       sendAccountExistsNotice: jest.fn().mockResolvedValue(true),
     };
+
+    const configService = {
+      get: jest.fn().mockReturnValue(APP_URL),
+    } as unknown as ConfigService<AppConfig, true>;
 
     return {
       service: new AuthService(
         usersService as unknown as UsersService,
-        jwtService as unknown as JwtService,
-        authTokens as unknown as AuthTokensService,
+        supabase as unknown as SupabaseAdminService,
+        provisioning as unknown as AccountProvisioningService,
+        impersonationTokens as unknown as ImpersonationTokenService,
         mailService as unknown as MailService,
+        configService,
       ),
-      jwtService,
       usersService,
-      authTokens,
+      supabase,
+      provisioning,
+      impersonationTokens,
       mailService,
     };
   }
 
-  describe('validateUser', () => {
-    it('returns a sanitized user (no passwordHash) for correct credentials', async () => {
-      const { service } = buildService(user);
+  function authenticated(
+    overrides: Partial<AuthenticatedUser> = {},
+  ): AuthenticatedUser {
+    return { ...safeUser, impersonatedBy: null, ...overrides };
+  }
 
-      const result = await service.validateUser(user.email, password);
+  // Sign-in failures, impersonation and logout all log deliberately and
+  // loudly; silenced so the run says only what actually went wrong.
+  beforeAll(() => {
+    jest.spyOn(Logger.prototype, 'log').mockImplementation();
+    jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+    jest.spyOn(Logger.prototype, 'error').mockImplementation();
+  });
 
-      expect(result).toEqual(safeUser);
-      expect(result).not.toHaveProperty('passwordHash');
-    });
-
-    it('rejects an unknown email', async () => {
-      const { service } = buildService(null);
-
-      await expect(
-        service.validateUser('nobody@example.test', password),
-      ).rejects.toThrow(UnauthorizedException);
-    });
-
-    it('rejects an incorrect password with the same generic error as an unknown email', async () => {
-      const { service } = buildService(user);
-
-      await expect(
-        service.validateUser(user.email, 'wrong-password'),
-      ).rejects.toThrow('Invalid email or password');
-    });
+  afterAll(() => {
+    jest.restoreAllMocks();
   });
 
   describe('login', () => {
-    it('signs a JWT payload with sub/restaurantId/role and never the password hash', () => {
-      const { service, jwtService } = buildService(user);
+    it('pairs the Supabase session with our own user row', async () => {
+      const { service, supabase, usersService } = buildService();
 
-      const result = service.login(safeUser);
+      const result = await service.login(user.email, 'a-password', '10.0.0.1');
 
-      expect(jwtService.sign).toHaveBeenCalledWith({
-        sub: user.id,
-        restaurantId: user.restaurantId,
-        role: user.role,
-      });
+      expect(supabase.signInWithPassword).toHaveBeenCalledWith(
+        user.email,
+        'a-password',
+      );
+      // Our row is found by the Supabase subject, never by the address:
+      // the id is the pairing that replaced the foreign key.
+      expect(usersService.findById).toHaveBeenCalledWith(user.id);
       expect(result).toEqual({
-        accessToken: 'signed.jwt.token',
+        accessToken: 'supabase.access.token',
+        refreshToken: 'supabase-refresh-token',
+        expiresAt: 1_800_000_000,
         user: safeUser,
       });
     });
 
-    it('omits the `act` claim entirely on an ordinary sign-in', () => {
-      const { service, jwtService } = buildService(user);
+    /**
+     * A Supabase identity with no row of ours is the orphan case from a
+     * half-finished registration: a valid credential that opens nothing.
+     * It must be refused with the same words as a wrong password, or the
+     * difference tells a stranger which addresses have identities.
+     */
+    it('refuses an identity with no user row, indistinguishably from a bad password', async () => {
+      const { service } = buildService({ foundById: null });
 
-      service.login(safeUser);
-
-      const [payload] = jwtService.sign.mock.calls[0] as [
-        Record<string, unknown>,
-      ];
-      expect(payload).not.toHaveProperty('act');
+      await expect(service.login(user.email, 'a-password')).rejects.toThrow(
+        new UnauthorizedException('Invalid email or password'),
+      );
     });
 
-    it('refuses an unverified account, and signs no token at all', () => {
-      const { service, jwtService } = buildService(user);
+    /**
+     * The step that completes the sign-up loop. Supabase records the
+     * confirmation; nothing has told this database, so without the sync
+     * an Owner who has just clicked the link would be refused for ever on
+     * an account they have proved they own.
+     */
+    it('syncs a confirmation Supabase knows about and our row does not', async () => {
+      const { service, usersService } = buildService({
+        foundById: { ...user, emailVerifiedAt: null },
+      });
 
-      expect(() => service.login(unverifiedUser)).toThrow(
-        EmailNotVerifiedException,
+      const result = await service.login(user.email, 'a-password');
+
+      expect(usersService.markEmailVerified).toHaveBeenCalledWith(user.id);
+      expect(result.user.emailVerifiedAt).toEqual(verifiedAt);
+    });
+
+    it('refuses an account neither side considers confirmed', async () => {
+      const { service, supabase, usersService } = buildService({
+        foundById: { ...user, emailVerifiedAt: null },
+      });
+      supabase.signInWithPassword.mockResolvedValue(
+        supabaseSession({ emailConfirmedAt: null }),
       );
 
-      // The point of putting the check here rather than in a guard: the
-      // account doesn't get a token that fails later, it gets no token.
-      // If this ever starts passing, an unverified session exists.
-      expect(jwtService.sign).not.toHaveBeenCalled();
+      await expect(service.login(user.email, 'a-password')).rejects.toThrow(
+        EmailNotVerifiedException,
+      );
+      expect(usersService.markEmailVerified).not.toHaveBeenCalled();
     });
 
-    it('says why it refused, so the sign-in screen can offer a resend', () => {
-      const { service } = buildService(user);
+    it('reports invalid Supabase credentials as our own generic failure', async () => {
+      const { service, supabase } = buildService();
+      supabase.signInWithPassword.mockRejectedValue(
+        new SupabaseInvalidCredentialsError(),
+      );
 
-      try {
-        service.login(unverifiedUser);
-        throw new Error('expected login to throw');
-      } catch (error) {
-        expect(error).toBeInstanceOf(EmailNotVerifiedException);
-        expect(
-          (error as EmailNotVerifiedException).getResponse(),
-        ).toMatchObject({ error: EMAIL_NOT_VERIFIED_CODE });
-      }
+      await expect(service.login(user.email, 'wrong')).rejects.toThrow(
+        new UnauthorizedException('Invalid email or password'),
+      );
+    });
+
+    /**
+     * The one sign-in failure that is safe to name, because reaching it
+     * means the caller already presented the correct password — and the
+     * one the UI can offer an action for.
+     */
+    it('distinguishes an unconfirmed address, which the sign-in screen acts on', async () => {
+      const { service, supabase } = buildService();
+      supabase.signInWithPassword.mockRejectedValue(
+        new SupabaseEmailNotConfirmedError(),
+      );
+
+      await expect(service.login(user.email, 'a-password')).rejects.toThrow(
+        EmailNotVerifiedException,
+      );
+    });
+
+    it('lets an unexpected Supabase failure through rather than calling it a bad password', async () => {
+      const { service, supabase } = buildService();
+      supabase.signInWithPassword.mockRejectedValue(new Error('503 from auth'));
+
+      await expect(service.login(user.email, 'a-password')).rejects.toThrow(
+        '503 from auth',
+      );
     });
   });
 
   describe('register', () => {
-    const signup = {
-      restaurantName: 'Chez Test',
-      // Required since the free trial started being claimed against the
-      // business rather than the account — see RegisterDto.
-      restaurantPhone: '0555 01 02 03',
-      name: 'Test Manager',
-      email: 'manager@example.test',
-      password,
-    };
+    const dto = {
+      email: 'new-owner@example.test',
+      password: 'a-long-enough-password',
+      name: 'New Owner',
+      restaurantName: 'New Restaurant',
+    } as RegisterDto;
 
-    it('mails a verification link and hands back no session', async () => {
-      const { service, mailService, authTokens, jwtService } =
-        buildService(null);
+    it('creates the identity and the row together, and hands back no session', async () => {
+      const { service, provisioning, usersService } = buildService();
 
-      const result = await service.register(signup);
+      const result = await service.register(dto);
 
-      expect(authTokens.issue).toHaveBeenCalledWith(
-        unverifiedUser.id,
-        AuthTokenType.EMAIL_VERIFICATION,
-        expect.any(Number),
+      expect(provisioning.reclaimEmail).toHaveBeenCalledWith(dto.email);
+      expect(usersService.registerRestaurantOwner).toHaveBeenCalledWith(
+        dto,
+        'auth-user-1',
       );
-      expect(mailService.sendEmailVerification).toHaveBeenCalledWith(
-        { email: unverifiedUser.email, name: unverifiedUser.name },
-        'raw-token',
-        24,
-      );
-
-      // No accessToken anywhere in the response, and nothing was signed.
       expect(result).toEqual({
-        email: signup.email,
-        verificationRequired: true,
-      });
-      expect(jwtService.sign).not.toHaveBeenCalled();
-    });
-
-    it('still succeeds when the email could not be sent', async () => {
-      const { service, mailService } = buildService(null);
-      mailService.sendEmailVerification.mockResolvedValue(false);
-
-      // Nothing to roll back: an account nobody can get into is exactly
-      // what an unverified account already is, and resend exists.
-      await expect(service.register(signup)).resolves.toEqual({
-        email: signup.email,
+        email: dto.email,
         verificationRequired: true,
       });
     });
 
-    it('answers identically for an address that already has an account', async () => {
-      const fresh = buildService(null);
-      const duplicate = buildService(user);
-      duplicate.usersService.registerRestaurantOwner.mockRejectedValue(
-        new EmailAlreadyRegisteredError(signup.email),
+    /**
+     * Registration is the one write a stranger can reach, so a duplicate
+     * must be answered exactly as a success — otherwise the response is
+     * an oracle for testing addresses one request at a time.
+     */
+    it.each([
+      ['our row', new EmailAlreadyRegisteredError('taken@example.test')],
+      [
+        'a Supabase identity',
+        new SupabaseEmailTakenError('taken@example.test'),
+      ],
+    ])(
+      'answers a duplicate caught by %s identically to a new account',
+      async (_label, failure) => {
+        const { service, provisioning } = buildService();
+        provisioning.withAuthUser.mockRejectedValue(failure);
+
+        await expect(service.register(dto)).resolves.toEqual({
+          email: dto.email,
+          verificationRequired: true,
+        });
+      },
+    );
+
+    /**
+     * The other half of that uniformity: an email has to go out on both
+     * branches, or the *absence* of one becomes the tell for anybody who
+     * can watch delivery.
+     */
+    it('warns the holder of a confirmed address that someone tried to reuse it', async () => {
+      const { service, provisioning, mailService } = buildService();
+      provisioning.withAuthUser.mockRejectedValue(
+        new EmailAlreadyRegisteredError(dto.email),
       );
 
-      const freshResult = await fresh.service.register(signup);
-      const duplicateResult = await duplicate.service.register(signup);
-
-      // Byte-for-byte identical: this is the enumeration defence. A
-      // caller must not be able to tell which branch ran.
-      expect(duplicateResult).toEqual(freshResult);
-    });
-
-    it('resends the link when the existing account never confirmed', async () => {
-      // Almost always the same person trying again because the first
-      // mail was lost. Telling them "you already have an account" while
-      // withholding the link that would let them use it is a maze.
-      const { service, usersService, mailService } = buildService({
-        ...user,
-        emailVerifiedAt: null,
-      });
-      usersService.registerRestaurantOwner.mockRejectedValue(
-        new EmailAlreadyRegisteredError(signup.email),
-      );
-
-      await service.register(signup);
-
-      expect(mailService.sendEmailVerification).toHaveBeenCalledWith(
-        { email: user.email, name: user.name },
-        'raw-token',
-        24,
-      );
-      expect(mailService.sendAccountExistsNotice).not.toHaveBeenCalled();
-    });
-
-    it('warns the existing account instead of mailing a second verification link', async () => {
-      const { service, usersService, mailService, authTokens } =
-        buildService(user);
-      usersService.registerRestaurantOwner.mockRejectedValue(
-        new EmailAlreadyRegisteredError(signup.email),
-      );
-
-      await service.register(signup);
+      await service.register(dto);
 
       expect(mailService.sendAccountExistsNotice).toHaveBeenCalledWith({
         email: user.email,
         name: user.name,
       });
-      // No verification link, and no token minted against somebody
-      // else's account — the notice deliberately carries no credential.
-      expect(mailService.sendEmailVerification).not.toHaveBeenCalled();
-      expect(authTokens.issue).not.toHaveBeenCalled();
     });
 
-    it('sends exactly one email on both paths, so delivery is not the tell', async () => {
-      const fresh = buildService(null);
-      const duplicate = buildService(user);
-      duplicate.usersService.registerRestaurantOwner.mockRejectedValue(
-        new EmailAlreadyRegisteredError(signup.email),
+    it('re-sends the confirmation link when the existing account never confirmed', async () => {
+      const { service, provisioning, supabase, mailService } = buildService({
+        foundByEmail: { ...user, emailVerifiedAt: null },
+      });
+      provisioning.withAuthUser.mockRejectedValue(
+        new EmailAlreadyRegisteredError(dto.email),
       );
 
-      await fresh.service.register(signup);
-      await duplicate.service.register(signup);
+      await service.register(dto);
 
-      const freshSends =
-        fresh.mailService.sendEmailVerification.mock.calls.length +
-        fresh.mailService.sendAccountExistsNotice.mock.calls.length;
-      const duplicateSends =
-        duplicate.mailService.sendEmailVerification.mock.calls.length +
-        duplicate.mailService.sendAccountExistsNotice.mock.calls.length;
-
-      expect(freshSends).toBe(1);
-      expect(duplicateSends).toBe(1);
+      // For an unconfirmed account, re-sending really is the helpful
+      // answer — so it gets a link rather than a warning.
+      expect(supabase.resendConfirmationEmail).toHaveBeenCalled();
+      expect(mailService.sendAccountExistsNotice).not.toHaveBeenCalled();
     });
 
-    it('propagates a genuine failure rather than reporting success', async () => {
-      const { service, usersService } = buildService(null);
-      usersService.registerRestaurantOwner.mockRejectedValue(
-        new Error('database is on fire'),
-      );
+    it('does not swallow a failure that is not a duplicate', async () => {
+      const { service, provisioning } = buildService();
+      provisioning.withAuthUser.mockRejectedValue(new Error('database down'));
 
-      // Only EmailAlreadyRegisteredError is absorbed into the uniform
-      // response. Everything else must surface as a 500, not as a
-      // cheerful "check your inbox" for an account that was never made.
-      await expect(service.register(signup)).rejects.toThrow(
-        'database is on fire',
-      );
+      await expect(service.register(dto)).rejects.toThrow('database down');
     });
   });
 
-  describe('resendVerification', () => {
-    it('resolves silently for an address with no account', async () => {
-      const { service, authTokens, mailService } = buildService(null);
-
-      await expect(
-        service.resendVerification('nobody@example.test'),
-      ).resolves.toBeUndefined();
-
-      expect(authTokens.issue).not.toHaveBeenCalled();
-      expect(mailService.sendEmailVerification).not.toHaveBeenCalled();
-    });
-
-    it('resolves silently for an account that is already verified', async () => {
-      const { service, authTokens, mailService } = buildService(user);
-
-      await expect(
-        service.resendVerification(user.email),
-      ).resolves.toBeUndefined();
-
-      // Indistinguishable from the unknown-address case above, which is
-      // the point — neither may reveal anything about the address.
-      expect(authTokens.issue).not.toHaveBeenCalled();
-      expect(mailService.sendEmailVerification).not.toHaveBeenCalled();
-    });
-
-    it('mails a fresh link to an account that is still waiting', async () => {
-      const { service, mailService } = buildService({
-        ...user,
-        emailVerifiedAt: null,
-      });
+  describe('link-sending', () => {
+    it('points the confirmation link at the frontend verify page', async () => {
+      const { service, supabase } = buildService();
 
       await service.resendVerification(user.email);
 
-      expect(mailService.sendEmailVerification).toHaveBeenCalledWith(
-        { email: user.email, name: user.name },
-        'raw-token',
-        24,
+      expect(supabase.resendConfirmationEmail).toHaveBeenCalledWith(
+        user.email,
+        `${APP_URL}/staff/verify-email`,
       );
     });
-  });
 
-  describe('sendVerificationEmail', () => {
-    it('does nothing for an account that is already verified', async () => {
-      const { service, authTokens, mailService } = buildService(user);
-
-      await service.sendVerificationEmail({
-        ...safeUser,
-        emailVerifiedAt: new Date(),
-      });
-
-      expect(authTokens.issue).not.toHaveBeenCalled();
-      expect(mailService.sendEmailVerification).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('forgotPassword', () => {
-    it('resolves silently for an address with no account, and sends nothing', async () => {
-      const { service, authTokens, mailService } = buildService(null);
-
-      await expect(
-        service.forgotPassword('nobody@example.test'),
-      ).resolves.toBeUndefined();
-
-      expect(authTokens.issue).not.toHaveBeenCalled();
-      expect(mailService.sendPasswordReset).not.toHaveBeenCalled();
-    });
-
-    it('mails a reset link, unattributed, when the account exists', async () => {
-      const { service, mailService } = buildService(user);
+    it('points the recovery link at the frontend reset page', async () => {
+      const { service, supabase } = buildService();
 
       await service.forgotPassword(user.email);
 
-      expect(mailService.sendPasswordReset).toHaveBeenCalledWith(
-        { email: user.email, name: user.name },
-        'raw-token',
-        60,
-        undefined,
-      );
-    });
-
-    it('names the requester when an Owner starts the reset', async () => {
-      const { service, mailService } = buildService(user);
-
-      await service.sendPasswordResetEmail(user, 'Aïcha the Owner');
-
-      expect(mailService.sendPasswordReset).toHaveBeenCalledWith(
-        expect.anything(),
-        'raw-token',
-        60,
-        'Aïcha the Owner',
+      expect(supabase.sendPasswordResetEmail).toHaveBeenCalledWith(
+        user.email,
+        `${APP_URL}/staff/reset-password`,
       );
     });
   });
 
   describe('resetPassword', () => {
-    it('redeems the token, sets the password, verifies the address and signs in', async () => {
-      const { service, usersService, authTokens } = buildService(user);
-
-      const result = await service.resetPassword('raw-token', 'a-new-password');
-
-      expect(authTokens.consume).toHaveBeenCalledWith(
-        'raw-token',
-        AuthTokenType.PASSWORD_RESET,
-      );
-      expect(usersService.setPassword).toHaveBeenCalledWith(
-        'user-1',
-        'a-new-password',
-      );
-      // Clicking a link that only arrived by email proves the address.
-      expect(usersService.markEmailVerified).toHaveBeenCalledWith('user-1');
-      expect(result.accessToken).toBe('signed.jwt.token');
-    });
-
-    it('never touches the password when the token is rejected', async () => {
-      const { service, usersService, authTokens } = buildService(user);
-      authTokens.consume.mockRejectedValue(new BadRequestException('nope'));
+    /**
+     * A borrowed session must never be able to change the borrowed
+     * account's password — that would let an Owner lock an employee out
+     * of their own account from inside "sign in as".
+     */
+    it('refuses to change a password from a borrowed session', async () => {
+      const { service, usersService } = buildService();
 
       await expect(
-        service.resetPassword('stale-token', 'a-new-password'),
-      ).rejects.toThrow(BadRequestException);
-
+        service.resetPassword(
+          authenticated({ impersonatedBy: 'owner-1' }),
+          'a-new-password',
+        ),
+      ).rejects.toThrow(ForbiddenException);
       expect(usersService.setPassword).not.toHaveBeenCalled();
     });
-  });
 
-  describe('setStaffPassword', () => {
-    it('retires any outstanding reset link so it cannot be used to undo the change', async () => {
-      const { service, usersService, authTokens } = buildService(user);
+    /**
+     * Redeeming a recovery link proves control of the mailbox, which is
+     * the same thing the confirmation link proves — so it confirms the
+     * address too, rather than stranding an account whose confirmation
+     * mail was lost.
+     */
+    it('confirms the address and returns a session minted after the cutoff', async () => {
+      const { service, usersService, supabase } = buildService();
 
-      await service.setStaffPassword('user-1', 'a-new-password');
-
-      expect(usersService.setPassword).toHaveBeenCalledWith(
-        'user-1',
+      const result = await service.resetPassword(
+        authenticated(),
         'a-new-password',
       );
-      expect(authTokens.invalidateAll).toHaveBeenCalledWith(
-        'user-1',
-        AuthTokenType.PASSWORD_RESET,
+
+      expect(usersService.setPassword).toHaveBeenCalledWith(
+        user.id,
+        'a-new-password',
       );
+      expect(usersService.markEmailVerified).toHaveBeenCalledWith(user.id);
+      // Signed in with the *new* password, and only after setPassword has
+      // moved the revocation cutoff — so the session it returns is not
+      // caught by the cutoff it just moved.
+      expect(supabase.signInWithPassword).toHaveBeenCalledWith(
+        user.email,
+        'a-new-password',
+      );
+      expect(result.accessToken).toBe('supabase.access.token');
     });
   });
 
   describe('impersonate', () => {
-    const owner: AuthenticatedUser = {
-      id: 'owner-1',
-      restaurantId: 'restaurant-1',
-      email: 'owner@example.test',
-      name: 'Test Owner',
-      role: StaffRole.OWNER,
-      emailVerifiedAt: verifiedAt,
-      createdAt: new Date('2026-01-01'),
-      updatedAt: new Date('2026-01-01'),
-      impersonatedBy: null,
+    const target: SafeUser = {
+      ...safeUser,
+      id: 'user-2',
+      email: 'server@example.test',
+      role: StaffRole.SERVER,
     };
 
-    it('signs a token carrying the target’s role and the actor in `act`', () => {
-      const { service, jwtService } = buildService(user);
+    it('hands back a borrowed token that deliberately cannot be refreshed', async () => {
+      const { service, impersonationTokens } = buildService();
 
-      const result = service.impersonate(owner, safeUser);
+      const result = await service.impersonate(authenticated(), target);
 
-      expect(jwtService.sign).toHaveBeenCalledWith(
-        {
-          sub: safeUser.id,
-          restaurantId: safeUser.restaurantId,
-          // The target's role, not the Owner's — impersonating a Manager
-          // must not confer Owner permissions.
-          role: StaffRole.MANAGER,
-          act: owner.id,
-        },
-        { expiresIn: '1h' },
+      expect(impersonationTokens.sign).toHaveBeenCalledWith(
+        target.id,
+        safeUser.id,
       );
-      expect(result.user).toEqual(safeUser);
+      expect(result.accessToken).toBe('impersonation.token');
+      expect(result.user).toEqual(target);
+      // The hour is a ceiling rather than a starting point.
+      expect(result.refreshToken).toBeUndefined();
     });
 
-    it('refuses to chain: an already-impersonated session cannot impersonate again', () => {
-      const { service, jwtService } = buildService(user);
+    /**
+     * No chaining. A borrowed session borrowing again would make `act` a
+     * lie about who is really acting, which is the one thing it records.
+     */
+    it('refuses to chain from an already-borrowed session', async () => {
+      const { service, impersonationTokens } = buildService();
 
-      expect(() =>
+      await expect(
         service.impersonate(
-          { ...owner, impersonatedBy: 'someone-else' },
-          safeUser,
+          authenticated({ impersonatedBy: 'owner-1' }),
+          target,
         ),
-      ).toThrow(ForbiddenException);
-      expect(jwtService.sign).not.toHaveBeenCalled();
+      ).rejects.toThrow(ForbiddenException);
+      expect(impersonationTokens.sign).not.toHaveBeenCalled();
     });
 
-    it('refuses to impersonate yourself', () => {
-      const { service } = buildService(user);
+    it('refuses to impersonate yourself', async () => {
+      const { service } = buildService();
 
-      expect(() =>
-        service.impersonate({ ...owner, id: safeUser.id }, safeUser),
-      ).toThrow(BadRequestException);
+      await expect(
+        service.impersonate(authenticated(), safeUser),
+      ).rejects.toThrow(BadRequestException);
     });
 
-    it('refuses an unverified target, closing the other token-minting route', () => {
-      const { service, jwtService } = buildService(user);
+    it('refuses an unconfirmed target rather than leaving the one bypass open', async () => {
+      const { service } = buildService();
 
-      // Unreachable in practice — staff accounts are created verified —
-      // but this is the one place besides login() that signs a token,
-      // and the gate has to hold at both.
-      expect(() => service.impersonate(owner, unverifiedUser)).toThrow(
-        EmailNotVerifiedException,
+      await expect(
+        service.impersonate(authenticated(), {
+          ...target,
+          emailVerifiedAt: null,
+        }),
+      ).rejects.toThrow(EmailNotVerifiedException);
+    });
+  });
+
+  describe('logout', () => {
+    it('revokes our cutoff and tells Supabase as well', async () => {
+      const { service, usersService, supabase } = buildService();
+
+      await service.logout(authenticated(), 'supabase.access.token');
+
+      expect(usersService.revokeSessions).toHaveBeenCalledWith(user.id);
+      expect(supabase.signOutGlobal).toHaveBeenCalledWith(
+        'supabase.access.token',
       );
-      expect(jwtService.sign).not.toHaveBeenCalled();
+    });
+
+    /**
+     * The database cutoff is the half that actually decides whether an
+     * outstanding token still works, so a sign-out proceeds without a
+     * token to hand to Supabase rather than failing.
+     */
+    it('still revokes when there is no access token to pass on', async () => {
+      const { service, usersService, supabase } = buildService();
+
+      await service.logout(authenticated(), null);
+
+      expect(usersService.revokeSessions).toHaveBeenCalledWith(user.id);
+      expect(supabase.signOutGlobal).not.toHaveBeenCalled();
+    });
+
+    /**
+     * An impersonation token names the *employee* as its subject, so
+     * revoking from inside one would sign the real employee out of their
+     * own shift because the Owner closed a tab.
+     */
+    it('refuses to sign out from a borrowed session', async () => {
+      const { service, usersService } = buildService();
+
+      await expect(
+        service.logout(authenticated({ impersonatedBy: 'owner-1' }), 'token'),
+      ).rejects.toThrow(ForbiddenException);
+      expect(usersService.revokeSessions).not.toHaveBeenCalled();
     });
   });
 });

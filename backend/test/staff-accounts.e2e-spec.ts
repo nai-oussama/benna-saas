@@ -3,15 +3,14 @@ import { StaffRole } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import { hashPassword } from '../src/common/utils/password.util';
-import { roleSlotFor } from '../src/users/staff-roles';
 import {
   FixtureUser,
-  TENANT_FIXTURE_PASSWORD,
   TenantFixture,
   seedAdditionalUser,
+  seedSystemAdmin,
   seedTenant,
   teardownTenant,
+  teardownUsers,
   uniqueTestPhone,
 } from './utils/tenant-fixtures';
 import { createTestPrismaClient } from './utils/prisma-client';
@@ -90,28 +89,11 @@ describe('Staff accounts (e2e)', () => {
     );
     // SYSTEM_ADMIN is the one role with no restaurant of its own, so it
     // can't come from a tenant fixture.
-    const adminEmail = uniqueEmail('staff-admin');
-    const adminRow = await prisma.user.create({
-      data: {
-        restaurantId: null,
-        email: adminEmail,
-        passwordHash: await hashPassword(TENANT_FIXTURE_PASSWORD),
-        name: 'Staff Admin',
-        role: StaffRole.SYSTEM_ADMIN,
-        roleSlot: roleSlotFor(StaffRole.SYSTEM_ADMIN),
-        // Verified, for the same reason seedUser defaults to it: an
-        // unverified account cannot log in or reach any protected route
-        // (see EmailVerifiedGuard), so an unverified admin fixture would
-        // fail at beforeAll rather than test anything.
-        emailVerifiedAt: new Date(),
-      },
-    });
-    admin = {
-      id: adminRow.id,
-      email: adminRow.email,
-      password: TENANT_FIXTURE_PASSWORD,
-      role: adminRow.role,
-    };
+    //
+    // Built by the shared fixture rather than a raw insert: an account
+    // now needs a Supabase identity to sign in at all, and a row minted
+    // here on its own would have no password to present anywhere.
+    admin = await seedSystemAdmin(prisma, 'staff-admin');
 
     ownerTokenA = await login(tenantA.user.email, tenantA.user.password);
     managerTokenA = await login(managerA.email, managerA.password);
@@ -123,7 +105,9 @@ describe('Staff accounts (e2e)', () => {
   afterAll(async () => {
     await teardownTenant(prisma, tenantA);
     await teardownTenant(prisma, tenantB);
-    await prisma.user.deleteMany({ where: { id: admin.id } });
+    // teardownUsers rather than a plain row delete: the admin now has a
+    // Supabase identity that no restaurant cascade reaches.
+    await teardownUsers(prisma, [admin]);
     await prisma.restaurant.deleteMany({
       where: { users: { some: { email: { in: registeredEmails } } } },
     });
@@ -222,12 +206,12 @@ describe('Staff accounts (e2e)', () => {
       expect(created).not.toHaveProperty('passwordHash');
       expect(created.email).toBe(email);
 
-      // The password was stored hashed, not verbatim — the account is a
-      // real, loggable-in one (login itself is throttle-budgeted, so this
-      // asserts on the row rather than spending a request).
+      // Nothing here asserts on how the password is stored any more:
+      // there is no hash in this database to inspect. Supabase holds the
+      // credential, and "the account is a real, loggable-in one" is
+      // proved directly by the sign-in test below rather than inferred
+      // from the shape of a column.
       const row = await prisma.user.findUnique({ where: { id: created.id } });
-      expect(row?.passwordHash).not.toBe('a-long-enough-password');
-      expect(row?.passwordHash).toMatch(/^\$2[aby]\$/);
 
       // Verified on creation, unlike a self-service Owner. An
       // authenticated Owner vouching for the account is what the

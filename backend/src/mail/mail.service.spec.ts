@@ -32,6 +32,11 @@ describe('MailService', () => {
 
   const recipient = { email: 'owner@example.test', name: 'Test Owner' };
 
+  // Where the account-exists notice points. Built from the trimmed
+  // appUrl, so the trailing slash in the config above must not survive
+  // into it.
+  const forgotPasswordUrl = 'https://app.example.test/staff/forgot-password';
+
   /** The message handed to Resend, typed — `mock.calls` is `any[][]`. */
   function sentMessage(): {
     from: string;
@@ -68,40 +73,59 @@ describe('MailService', () => {
     it('reports the message as not sent instead of throwing', async () => {
       const service = buildService(undefined);
 
-      await expect(
-        service.sendEmailVerification(recipient, 'raw-token', 24),
-      ).resolves.toBe(false);
+      await expect(service.sendAccountExistsNotice(recipient)).resolves.toBe(
+        false,
+      );
       expect(send).not.toHaveBeenCalled();
     });
 
     /**
-     * The console is a delivery channel in dev and a credential leak in
-     * production. A reset token in an application log is readable by
-     * everyone with an operations login, for as long as the log is
-     * retained — so the token has to stop at that boundary even though
-     * the same code path runs on both sides of it.
+     * The console is the local-dev delivery channel: without a Resend
+     * account a developer completes the flow by following the link out of
+     * the server log, so the link has to actually be in there.
      */
     it('logs the link verbatim outside production, as the dev delivery channel', async () => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
       const service = buildService(undefined, 'development');
 
-      await service.sendPasswordReset(recipient, 'dev-secret-token', 60);
+      await service.sendAccountExistsNotice(recipient);
 
       const logged = warn.mock.calls.flat().join(' ');
-      expect(logged).toContain('dev-secret-token');
+      expect(logged).toContain(forgotPasswordUrl);
+      expect(logged).toContain(recipient.email);
     });
 
-    it('never writes the token to the log in production', async () => {
+    /**
+     * Production stops logging the link even though the same code path
+     * runs on both sides of the boundary — an application log is shipped
+     * to an aggregator, retained for months and readable by everyone with
+     * an operations login, so it is the wrong home for anything that
+     * behaves like a credential.
+     *
+     * This particular message carries no token to leak (see the
+     * no-token case below), which is exactly why the assertion is about
+     * the *mechanism* rather than a secret: it is the guard that keeps
+     * holding if a future message routed through `send` does carry one.
+     */
+    it('does not log the link in production, but still reports the failure', async () => {
       const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
       const error = jest.spyOn(Logger.prototype, 'error').mockImplementation();
       const service = buildService(undefined, 'production');
 
-      await expect(
-        service.sendPasswordReset(recipient, 'live-reset-token', 60),
-      ).resolves.toBe(false);
+      // The Logger spies are installed once in `beforeAll` and shared by
+      // every case, so without this the assertion below reads the
+      // *previous* test's dev-channel line — which does contain the link,
+      // by design. Cleared after construction so the constructor's own
+      // "no API key" warning is excluded too, leaving only the send.
+      warn.mockClear();
+      error.mockClear();
+
+      await expect(service.sendAccountExistsNotice(recipient)).resolves.toBe(
+        false,
+      );
 
       const logged = [...warn.mock.calls, ...error.mock.calls].flat().join(' ');
-      expect(logged).not.toContain('live-reset-token');
+      expect(logged).not.toContain(forgotPasswordUrl);
       // Still reported, so a mail outage is visible in monitoring
       // rather than silently swallowed.
       expect(logged).toContain('RESEND_API_KEY');
@@ -109,28 +133,6 @@ describe('MailService', () => {
   });
 
   describe('link building', () => {
-    it('points the verification link at the frontend, with the token escaped', async () => {
-      const service = buildService('re_test');
-
-      await service.sendEmailVerification(recipient, 'a+b/c=', 24);
-
-      // Trailing slash on appUrl trimmed, `+` and `/` percent-encoded so
-      // the query survives the round trip through the email.
-      expect(sentMessage().text).toContain(
-        'https://app.example.test/staff/verify-email?token=a%2Bb%2Fc%3D',
-      );
-    });
-
-    it('points the reset link at the reset page', async () => {
-      const service = buildService('re_test');
-
-      await service.sendPasswordReset(recipient, 'raw-token', 60);
-
-      expect(sentMessage().html).toContain(
-        'https://app.example.test/staff/reset-password?token=raw-token',
-      );
-    });
-
     it('sends the account-exists notice with no token in it whatsoever', async () => {
       const service = buildService('re_test');
 
@@ -141,8 +143,23 @@ describe('MailService', () => {
       // Points at the page where the recipient starts a reset
       // themselves, rather than carrying a live credential — a stranger
       // typing an address must not cause one to land in that inbox.
-      expect(html).toContain('https://app.example.test/staff/forgot-password');
+      expect(html).toContain(forgotPasswordUrl);
       expect(text).not.toContain('token=');
+    });
+
+    /**
+     * Confirming an address and resetting a password are Supabase's
+     * messages now: it owns those templates and mails them from its own
+     * sender. Nothing here should grow a second, divergent copy of them.
+     */
+    it('is the only message this service sends', () => {
+      const service = buildService('re_test');
+
+      const senders = Object.getOwnPropertyNames(
+        Object.getPrototypeOf(service) as object,
+      ).filter((name) => name.startsWith('send'));
+
+      expect(senders.sort()).toEqual(['send', 'sendAccountExistsNotice']);
     });
   });
 
@@ -150,29 +167,27 @@ describe('MailService', () => {
     it('sends both an HTML and a plain-text part from the configured sender', async () => {
       const service = buildService('re_test');
 
-      await expect(
-        service.sendPasswordReset(recipient, 'raw-token', 60),
-      ).resolves.toBe(true);
+      await expect(service.sendAccountExistsNotice(recipient)).resolves.toBe(
+        true,
+      );
 
       expect(send).toHaveBeenCalledWith(
         expect.objectContaining({
           from: config.from,
           to: recipient.email,
-          subject: 'Reset your password',
+          subject: 'You already have an account',
           html: expect.stringContaining('<!doctype html>') as unknown,
-          text: expect.stringContaining('Set a new password') as unknown,
+          text: expect.stringContaining('Reset my password') as unknown,
         }),
       );
     });
 
-    it('names the Owner who started an attributed reset', async () => {
+    it('greets the recipient by name', async () => {
       const service = buildService('re_test');
 
-      await service.sendPasswordReset(recipient, 'raw-token', 60, 'The Owner');
+      await service.sendAccountExistsNotice(recipient);
 
-      expect(sentMessage().text).toContain(
-        'The Owner started a password reset',
-      );
+      expect(sentMessage().text).toContain('Hello again, Test Owner');
     });
 
     // Resend reports failures in the body rather than by rejecting, so
@@ -181,21 +196,22 @@ describe('MailService', () => {
       const service = buildService('re_test');
       send.mockResolvedValue({ data: null, error: { message: 'bad domain' } });
 
-      await expect(
-        service.sendPasswordReset(recipient, 'raw-token', 60),
-      ).resolves.toBe(false);
+      await expect(service.sendAccountExistsNotice(recipient)).resolves.toBe(
+        false,
+      );
     });
 
-    // A caller must never fail its own operation over email — signing up
-    // must survive a provider outage, and forgot-password must stay
-    // indistinguishable between a known and an unknown address.
+    // A caller must never fail its own operation over email — registration
+    // must survive a provider outage, and must stay indistinguishable
+    // between a known and an unknown address, which only holds if a send
+    // failure is silent on both branches.
     it('swallows a network failure rather than rejecting', async () => {
       const service = buildService('re_test');
       send.mockRejectedValue(new Error('ECONNRESET'));
 
-      await expect(
-        service.sendPasswordReset(recipient, 'raw-token', 60),
-      ).resolves.toBe(false);
+      await expect(service.sendAccountExistsNotice(recipient)).resolves.toBe(
+        false,
+      );
     });
   });
 });

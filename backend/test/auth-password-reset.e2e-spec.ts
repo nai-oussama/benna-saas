@@ -5,6 +5,7 @@ import { App } from 'supertest/types';
 import { TestMailbox } from './utils/mailbox';
 import { errorMessage, session } from './utils/response';
 import { createTestPrismaClient } from './utils/prisma-client';
+import { confirmTestAuthUser } from './utils/supabase-test-admin';
 import { createTestApp } from './utils/test-app';
 import { uniqueTestPhone } from './utils/tenant-fixtures';
 
@@ -49,9 +50,6 @@ describe('Password reset (e2e)', () => {
   let restaurantId: string;
   /** Issued by signing in before the password changes. */
   let staleToken: string;
-  let resetToken: string;
-  /** Kept from the sign-up mail, to prove it can't be spent as a reset. */
-  let verificationToken: string;
 
   async function forgotPassword(address: string): Promise<request.Response> {
     return request(app.getHttpServer())
@@ -95,20 +93,20 @@ describe('Password reset (e2e)', () => {
       .expect(202);
 
     // Registration mails a verification link but hands back no session —
-    // verification is mandatory. Grab the link before clearing, so the
-    // reset assertions start from an empty mailbox but the cross-type
-    // check below still has a real, *unspent* verification token.
-    verificationToken = mailbox.token('email-verification', email);
+    // verification is mandatory, and the link itself is Supabase's to
+    // send, so there is nothing here to intercept.
     mailbox.reset();
 
     const owner = await prisma.user.findUniqueOrThrow({ where: { email } });
     userId = owner.id;
     restaurantId = owner.restaurantId as string;
 
-    // Verified by writing the column rather than by redeeming the link,
-    // for two reasons: redeeming it would consume the token this suite
-    // needs to keep unspent, and this suite is about password reset —
-    // the verification flow itself is exercised in its own spec.
+    // Confirmed directly rather than by redeeming a link: this suite is
+    // about password reset, and the verification flow is exercised in
+    // its own spec. Both stores have to move — Supabase refuses to open
+    // a session for an unconfirmed address, so stamping only our column
+    // would leave a row that looks verified behind a sign-in that fails.
+    await confirmTestAuthUser(email);
     await prisma.user.update({
       where: { id: userId },
       data: { emailVerifiedAt: new Date() },
@@ -133,90 +131,88 @@ describe('Password reset (e2e)', () => {
   });
 
   describe('requesting a link', () => {
-    it('answers an unknown address exactly as it answers a known one, and mails nothing', async () => {
+    /**
+     * Whether a link was actually mailed is no longer observable from
+     * this process — Supabase mints and sends it. That removes the old
+     * "and mails nothing" half of this assertion, but not the property
+     * it was protecting: the response itself must not vary, and that is
+     * what an enumeration oracle would read.
+     */
+    it('answers an unknown address exactly as it answers a known one', async () => {
       const unknown = await forgotPassword(
         `nobody-${randomUUID().slice(0, 8)}@example.test`,
       );
-
-      expect(unknown.status).toBe(202);
-      expect(unknown.body).toMatchObject({ success: true });
-      expect(mailbox.of('password-reset')).toHaveLength(0);
-    });
-
-    it('mails a link for a real account — with the same 202 as the unknown one', async () => {
       const known = await forgotPassword(email);
 
+      expect(unknown.status).toBe(202);
       expect(known.status).toBe(202);
-      // Identical shape to the unknown-address response above: a
-      // difference in either would turn this into an enumeration oracle.
+      // Compared without the envelope's own `timestamp`, which differs
+      // between any two responses and is not a signal about the address.
       expect(known.body).toMatchObject({ success: true });
-
-      const sent = mailbox.last('password-reset', email);
-      expect(sent).toMatchObject({ to: email, expiresIn: 60 });
-      // Nobody asked on this user's behalf, so the mail must not name an
-      // Owner — that attribution is reserved for the staff-page route.
-      expect(sent.requestedBy).toBeUndefined();
-
-      resetToken = sent.token;
+      expect(unknown.body).toMatchObject({ success: true });
+      expect(Object.keys(known.body as object).sort()).toEqual(
+        Object.keys(unknown.body as object).sort(),
+      );
     });
 
-    it('rejects a malformed address without spending a send', async () => {
-      const before = mailbox.of('password-reset').length;
-
+    it('rejects a malformed address', async () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/forgot-password')
         .send({ email: 'not-an-email' })
         .expect(400);
-
-      expect(mailbox.of('password-reset')).toHaveLength(before);
     });
   });
 
-  describe('redeeming the link', () => {
-    it('refuses a verification token presented as a password reset', async () => {
-      // Both are 32 random bytes and indistinguishable by shape. A
-      // verification link goes to an address nobody has proved yet, so
-      // redeeming one here would be a straight privilege escalation.
+  /**
+   * Redeeming the link is Supabase's transaction now, and the assertions
+   * that used to sit here — single use, cross-type confusion between a
+   * verification and a reset token, TTL — were about `auth_tokens`, a
+   * table this migration dropped.
+   *
+   * What replaced it is genuinely different in shape and still entirely
+   * ours: the recovery link establishes a real (if narrow) Supabase
+   * session in the browser *before* this endpoint is reached, so the
+   * proof of mailbox control arrives in the Authorization header and the
+   * request body carries nothing but the new password. A session is
+   * therefore all that is needed to exercise the whole thing.
+   */
+  describe('completing a reset from the recovery session', () => {
+    it('rejects a password that fails the length rule, changing nothing', async () => {
       await request(app.getHttpServer())
         .post('/api/v1/auth/reset-password')
-        .send({ token: verificationToken, password: newPassword })
-        .expect(400);
-    });
-
-    it('rejects a new password that fails the length rule, leaving the token unspent', async () => {
-      await request(app.getHttpServer())
-        .post('/api/v1/auth/reset-password')
-        .send({ token: resetToken, password: 'short' })
+        .set('Authorization', `Bearer ${staleToken}`)
+        .send({ password: 'short' })
         .expect(400);
 
-      // The DTO rejects before the service runs, so the link survives —
-      // a mistyped password must not cost the user their only link.
+      // The DTO rejects before the service runs, so nothing moved — a
+      // mistyped password must not cost the user their session.
       const stored = await prisma.user.findUniqueOrThrow({
         where: { id: userId },
       });
       expect(stored.passwordChangedAt).toBeNull();
     });
 
-    it('sets the new password and signs the user straight in', async () => {
+    it('sets the new password and hands back a session that works', async () => {
       const response = await request(app.getHttpServer())
         .post('/api/v1/auth/reset-password')
-        .send({ token: resetToken, password: newPassword })
+        .set('Authorization', `Bearer ${staleToken}`)
+        .send({ password: newPassword })
         .expect(200);
 
       const body = session(response);
       expect(body.user.id).toBe(userId);
 
-      // The token handed back must actually work — its `iat` truncates
-      // to the second and so lands marginally *before* the
+      // The token handed back must actually work. Its `iat` truncates to
+      // the second and so lands marginally *before* the
       // millisecond-precise passwordChangedAt that produced it, which a
-      // naive staleness check would reject.
+      // naive staleness check would reject — see isIssuedBeforeCutoff.
       await request(app.getHttpServer())
         .get('/api/v1/auth/me')
         .set('Authorization', `Bearer ${body.accessToken}`)
         .expect(200);
     });
 
-    it('also verifies the address, since only the mailbox owner could have clicked', async () => {
+    it('also confirms the address, since only the mailbox owner could have clicked', async () => {
       const stored = await prisma.user.findUniqueOrThrow({
         where: { id: userId },
       });
@@ -224,20 +220,16 @@ describe('Password reset (e2e)', () => {
       expect(stored.emailVerifiedAt).toBeInstanceOf(Date);
       expect(stored.passwordChangedAt).toBeInstanceOf(Date);
     });
-
-    it('refuses the same link a second time', async () => {
-      const response = await request(app.getHttpServer())
-        .post('/api/v1/auth/reset-password')
-        .send({ token: resetToken, password: 'Yet-Another-Password-3!' })
-        .expect(400);
-
-      expect(errorMessage(response)).toContain('already been used');
-    });
   });
 
   describe('after the reset', () => {
+    /**
+     * The property the whole feature rests on. Supabase can revoke a
+     * refresh token but cannot revoke an access token it has already
+     * issued, so without our own cutoff the person the reset is aimed at
+     * simply carries on with the session they already had.
+     */
     it('rejects tokens issued before the password changed', async () => {
-      // The session that was open when the reset happened.
       const response = await request(app.getHttpServer())
         .get('/api/v1/auth/me')
         .set('Authorization', `Bearer ${staleToken}`)

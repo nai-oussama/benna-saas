@@ -1,17 +1,52 @@
-import { ConfigService } from '@nestjs/config';
-import * as jwt from 'jsonwebtoken';
 import { Socket } from 'socket.io';
-import { AppConfig } from '../config/configuration';
+import {
+  StaffTokenVerifier,
+  VerifiedStaffToken,
+} from '../auth/supabase/staff-token-verifier.service';
 import { CustomerSessionService } from '../customer-session/customer-session.service';
 import { PrismaService } from '../database';
 import { RealtimeGateway, kitchenRoom, orderRoom } from './realtime.gateway';
 
-const JWT_SECRET = 'test-staff-secret-at-least-32-characters';
+/**
+ * The gateway no longer verifies anything itself.
+ *
+ * It used to hold an inline `jwt.verify` with its own copy of the secret
+ * and the algorithm — the arrangement that lets two code paths quietly
+ * disagree about what a valid token is — and these tests correspondingly
+ * signed their own. Verification is now delegated to the same
+ * StaffTokenVerifier the REST path uses, so the token here is an opaque
+ * string and the interesting variable is what the verifier *returns*.
+ *
+ * That is not a loss of coverage: whether a signature, an expiry or an
+ * impersonation issuer is acceptable is the verifier's question, and it
+ * is answered in its own spec. What remains the gateway's question — and
+ * what is tested below — is everything it does with the claims
+ * afterwards.
+ */
+const STAFF_TOKEN = 'an-opaque-staff-token';
 
-function buildConfigService(): ConfigService<AppConfig, true> {
+function staffClaims(
+  overrides: Partial<VerifiedStaffToken> = {},
+): VerifiedStaffToken {
   return {
-    get: jest.fn().mockReturnValue(JWT_SECRET),
-  } as unknown as ConfigService<AppConfig, true>;
+    sub: 'user-1',
+    act: null,
+    issuedAtSeconds: Math.floor(Date.now() / 1000),
+    ...overrides,
+  };
+}
+
+/** A verifier that always accepts (with `result`), or always rejects. */
+function stubStaffTokens(
+  result: VerifiedStaffToken | Error,
+): StaffTokenVerifier {
+  return {
+    verify: jest.fn(() =>
+      result instanceof Error
+        ? Promise.reject(result)
+        : Promise.resolve(result),
+    ),
+  } as unknown as StaffTokenVerifier;
 }
 
 function buildSocket(cookieHeader?: string): {
@@ -42,16 +77,24 @@ describe('RealtimeGateway', () => {
       staffRow: {
         restaurantId: string | null;
         passwordChangedAt: Date | null;
+        sessionsRevokedAt?: Date | null;
       } | null = { restaurantId: 'restaurant-1', passwordChangedAt: null },
+      staffTokens: StaffTokenVerifier = stubStaffTokens(staffClaims()),
     ) {
       const prisma = {
         user: {
-          findUnique: jest.fn().mockResolvedValue(staffRow),
+          findUnique: jest
+            .fn()
+            // `sessionsRevokedAt` defaulted in so each case only has to
+            // state the cutoff it is actually about.
+            .mockResolvedValue(
+              staffRow && { sessionsRevokedAt: null, ...staffRow },
+            ),
         },
       } as unknown as PrismaService;
 
       return new RealtimeGateway(
-        buildConfigService(),
+        staffTokens,
         {} as CustomerSessionService,
         prisma,
       );
@@ -59,15 +102,11 @@ describe('RealtimeGateway', () => {
 
     it('joins the kitchen room for a valid staff token matching the requested restaurant', async () => {
       const gateway = buildGateway();
-      const token = jwt.sign(
-        { sub: 'user-1', restaurantId: 'restaurant-1', role: 'MANAGER' },
-        JWT_SECRET,
-      );
       const { socket, emit, join } = buildSocket();
 
       await gateway.handleKitchenSubscribe(socket, {
         restaurantId: 'restaurant-1',
-        token,
+        token: STAFF_TOKEN,
       });
 
       expect(join).toHaveBeenCalledWith(kitchenRoom('restaurant-1'));
@@ -77,7 +116,12 @@ describe('RealtimeGateway', () => {
     });
 
     it('rejects an invalid/malformed token', async () => {
-      const gateway = buildGateway();
+      // The verifier is what refuses it; the gateway's job is to turn
+      // that rejection into an error event rather than an exception.
+      const gateway = buildGateway(
+        undefined,
+        stubStaffTokens(new Error('Invalid staff token')),
+      );
       const { socket, emit, join } = buildSocket();
 
       await gateway.handleKitchenSubscribe(socket, {
@@ -95,34 +139,26 @@ describe('RealtimeGateway', () => {
 
     it('rejects a valid token for a different restaurant, identically to an invalid one', async () => {
       const gateway = buildGateway();
-      const token = jwt.sign(
-        { sub: 'user-1', restaurantId: 'restaurant-A', role: 'MANAGER' },
-        JWT_SECRET,
-      );
       const { socket, emit, join } = buildSocket();
 
       await gateway.handleKitchenSubscribe(socket, {
         restaurantId: 'restaurant-B',
-        token,
+        token: STAFF_TOKEN,
       });
 
       expect(join).not.toHaveBeenCalled();
       expect(emit).toHaveBeenCalledWith('error', expect.any(Object));
     });
 
-    // The three ways a still-unexpired token stops being good, each of
-    // which the REST path already refuses in JwtStrategy.validate.
+    // The four ways a still-unexpired token stops being good, each of
+    // which the REST path already refuses in SupabaseAuthStrategy.
     it('rejects a token whose staff account no longer exists', async () => {
       const gateway = buildGateway(null);
-      const token = jwt.sign(
-        { sub: 'deleted-user', restaurantId: 'restaurant-1', role: 'SERVER' },
-        JWT_SECRET,
-      );
       const { socket, emit, join } = buildSocket();
 
       await gateway.handleKitchenSubscribe(socket, {
         restaurantId: 'restaurant-1',
-        token,
+        token: STAFF_TOKEN,
       });
 
       expect(join).not.toHaveBeenCalled();
@@ -135,15 +171,36 @@ describe('RealtimeGateway', () => {
         // An hour after the token below was issued.
         passwordChangedAt: new Date(Date.now() + 3_600_000),
       });
-      const token = jwt.sign(
-        { sub: 'user-1', restaurantId: 'restaurant-1', role: 'MANAGER' },
-        JWT_SECRET,
-      );
       const { socket, emit, join } = buildSocket();
 
       await gateway.handleKitchenSubscribe(socket, {
         restaurantId: 'restaurant-1',
-        token,
+        token: STAFF_TOKEN,
+      });
+
+      expect(join).not.toHaveBeenCalled();
+      expect(emit).toHaveBeenCalledWith('error', expect.any(Object));
+    });
+
+    /**
+     * The half of revocation that only exists after the migration.
+     * Supabase can kill a refresh token but cannot revoke an access
+     * token it has already issued — that stays valid until its own
+     * `exp`. Without this check, signing out closed every REST door
+     * while leaving the socket streaming live orders to whoever still
+     * held the old token, for the rest of its lifetime.
+     */
+    it('rejects a token issued before the account signed out', async () => {
+      const gateway = buildGateway({
+        restaurantId: 'restaurant-1',
+        passwordChangedAt: null,
+        sessionsRevokedAt: new Date(Date.now() + 3_600_000),
+      });
+      const { socket, emit, join } = buildSocket();
+
+      await gateway.handleKitchenSubscribe(socket, {
+        restaurantId: 'restaurant-1',
+        token: STAFF_TOKEN,
       });
 
       expect(join).not.toHaveBeenCalled();
@@ -155,15 +212,11 @@ describe('RealtimeGateway', () => {
         restaurantId: 'restaurant-2',
         passwordChangedAt: null,
       });
-      const token = jwt.sign(
-        { sub: 'user-1', restaurantId: 'restaurant-1', role: 'MANAGER' },
-        JWT_SECRET,
-      );
       const { socket, emit, join } = buildSocket();
 
       await gateway.handleKitchenSubscribe(socket, {
         restaurantId: 'restaurant-1',
-        token,
+        token: STAFF_TOKEN,
       });
 
       expect(join).not.toHaveBeenCalled();
@@ -192,7 +245,11 @@ describe('RealtimeGateway', () => {
         },
       } as unknown as PrismaService;
 
-      return new RealtimeGateway(buildConfigService(), customerSession, prisma);
+      return new RealtimeGateway(
+        stubStaffTokens(staffClaims()),
+        customerSession,
+        prisma,
+      );
     }
 
     it('rejects when there is no session cookie at all', async () => {
@@ -263,7 +320,7 @@ describe('RealtimeGateway', () => {
   describe('emitting', () => {
     it('emits order:created only to the kitchen room', () => {
       const gateway = new RealtimeGateway(
-        buildConfigService(),
+        stubStaffTokens(staffClaims()),
         {} as CustomerSessionService,
         {} as PrismaService,
       );
@@ -282,7 +339,7 @@ describe('RealtimeGateway', () => {
 
     it('emits order:updated to both the kitchen room and the order room', () => {
       const gateway = new RealtimeGateway(
-        buildConfigService(),
+        stubStaffTokens(staffClaims()),
         {} as CustomerSessionService,
         {} as PrismaService,
       );

@@ -1,41 +1,43 @@
 import { MailRecipient } from '../../src/mail/mail.service';
 
-export type SentMailKind =
-  'email-verification' | 'password-reset' | 'account-exists';
+/**
+ * Only one kind left.
+ *
+ * Confirming an address and resetting a password are Supabase's messages
+ * now — it owns those templates, mints the token, mails it from its own
+ * sender and redeems the link itself. Nothing in this process ever sees
+ * them, so there is nothing here to intercept and nothing for a test to
+ * read a token out of.
+ *
+ * What survives is the one message with no Supabase equivalent: the
+ * notice sent to somebody whose address was used in a duplicate
+ * registration, which exists so that an email goes out on *both*
+ * branches of AuthService.register and delivery itself never becomes the
+ * tell.
+ */
+export type SentMailKind = 'account-exists';
 
 export interface SentMail {
   kind: SentMailKind;
   to: string;
   name: string;
-  /**
-   * The raw token, exactly as it would appear in the link. Empty for an
-   * account-exists notice, which deliberately carries no token — see
-   * MailService.sendAccountExistsNotice.
-   */
-  token: string;
-  /** Hours for a verification mail, minutes for a reset — as passed.
-   * Zero for a notice with no link to expire. */
-  expiresIn: number;
-  /** The Owner who started an attributed reset, if any. */
-  requestedBy?: string;
 }
 
 /**
  * Stands in for MailService in e2e tests, recording what would have been
  * sent instead of sending it.
  *
- * This is the only way to get at a token. `auth_tokens` stores nothing
- * but a SHA-256 digest (deliberately — see AuthTokensService), so a test
- * cannot read a verification or reset token back out of the database the
- * way it can read, say, a table's qrToken. The raw value exists exactly
- * twice: in the response to the call that minted it, and in the email.
- * Only the email is observable from outside, so the suite intercepts
- * there, which has the happy side effect of exercising the real
- * AuthService -> MailService contract rather than stubbing past it.
- *
- * Every app built by createTestApp() gets one of these, whether or not
- * the spec asks for it, so no test run depends on a Resend key or writes
+ * Every app built by createTestApp() gets one, whether or not the spec
+ * asks for it, so no test run depends on a Resend key or writes
  * "[no RESEND_API_KEY]" warnings across the output.
+ *
+ * Note what this can no longer do: hand a test a token. It used to be
+ * the only way to get one, because `auth_tokens` stored nothing but a
+ * digest. That table is gone, and the tokens that replaced it live in
+ * Supabase and are mailed by Supabase — so a suite that needs to
+ * *redeem* a link needs a Supabase admin link-generation fixture, which
+ * deliberately does not exist yet. Those assertions were removed rather
+ * than faked.
  */
 export class TestMailbox {
   readonly messages: SentMail[] = [];
@@ -43,10 +45,7 @@ export class TestMailbox {
 
   /**
    * Makes subsequent sends report failure, as a revoked API key or an
-   * unverified sending domain would. The token is still minted and still
-   * recorded here — that asymmetry is the point: a link can exist
-   * without having been delivered, which is exactly what the Owner-facing
-   * `emailed: false` is for.
+   * unverified sending domain would.
    */
   failDelivery(): void {
     this.delivers = false;
@@ -84,48 +83,11 @@ export class TestMailbox {
     return message;
   }
 
-  /** Shorthand for the common case: "give me the link they'd click". */
-  token(kind: SentMailKind, to?: string): string {
-    return this.last(kind, to).token;
-  }
-
-  sendEmailVerification(
-    recipient: MailRecipient,
-    token: string,
-    expiresInHours: number,
-  ): Promise<boolean> {
-    return this.record({
-      kind: 'email-verification',
-      to: recipient.email.toLowerCase(),
-      name: recipient.name,
-      token,
-      expiresIn: expiresInHours,
-    });
-  }
-
   sendAccountExistsNotice(recipient: MailRecipient): Promise<boolean> {
     return this.record({
       kind: 'account-exists',
       to: recipient.email.toLowerCase(),
       name: recipient.name,
-      token: '',
-      expiresIn: 0,
-    });
-  }
-
-  sendPasswordReset(
-    recipient: MailRecipient,
-    token: string,
-    expiresInMinutes: number,
-    requestedBy?: string,
-  ): Promise<boolean> {
-    return this.record({
-      kind: 'password-reset',
-      to: recipient.email.toLowerCase(),
-      name: recipient.name,
-      token,
-      expiresIn: expiresInMinutes,
-      requestedBy,
     });
   }
 

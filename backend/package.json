@@ -25,7 +25,8 @@
     "prisma:migrate:deploy": "prisma migrate deploy",
     "prisma:check": "prisma migrate diff --from-config-datasource --to-schema prisma/schema.prisma --exit-code",
     "prisma:studio": "prisma studio",
-    "prisma:seed": "prisma db seed"
+    "prisma:seed": "prisma db seed",
+    "sweep:orphans": "ts-node -r tsconfig-paths/register scripts/sweep-auth-orphans.ts"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.1",

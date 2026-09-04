@@ -1,5 +1,4 @@
 import { INestApplication } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
 import { StaffRole } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
@@ -8,6 +7,7 @@ import { EMAIL_NOT_VERIFIED_CODE } from '../src/common/exceptions/email-not-veri
 import { TestMailbox } from './utils/mailbox';
 import { data, errorMessage, session } from './utils/response';
 import { createTestPrismaClient } from './utils/prisma-client';
+import { confirmTestAuthUser } from './utils/supabase-test-admin';
 import {
   TenantFixture,
   seedTenant,
@@ -60,8 +60,6 @@ describe('Email verification (e2e)', () => {
 
   let ownerId: string;
   let restaurantId: string;
-  /** The token from the very first verification email. */
-  let firstToken: string;
 
   function post(path: string) {
     return request(app.getHttpServer()).post(`/api/v1${path}`);
@@ -112,12 +110,12 @@ describe('Email verification (e2e)', () => {
     });
     ownerId = owner.id;
     restaurantId = owner.restaurantId as string;
-    firstToken = mailbox.token('email-verification', ownerEmail);
   });
 
   afterAll(async () => {
-    // authTokens cascade from the user, which cascades from the
-    // restaurant — so this one delete is enough.
+    // The Owner row cascades from the restaurant. Its Supabase identity
+    // does not — nothing in Postgres reaches across — so the tenant
+    // fixture's teardown is what removes that side.
     await prisma.restaurant.delete({ where: { id: restaurantId } });
     await teardownTenant(prisma, established);
     await prisma.$disconnect();
@@ -125,17 +123,11 @@ describe('Email verification (e2e)', () => {
   });
 
   describe('at sign-up', () => {
-    it('mails exactly one verification link, to the address that registered', () => {
-      const sent = mailbox.of('email-verification');
-
-      expect(sent).toHaveLength(1);
-      expect(sent[0]).toMatchObject({
-        to: ownerEmail,
-        name: 'Verification Owner',
-        expiresIn: 24,
-      });
-      expect(sent[0].token.length).toBeGreaterThan(20);
-    });
+    // The "exactly one verification link was mailed" assertion is gone:
+    // Supabase mints and sends that message from its own sender, so
+    // nothing in this process observes it and there is no token to
+    // inspect. What registration still owes us is below — an unverified
+    // row and no session — and that is unchanged.
 
     it('creates the account unverified', async () => {
       const stored = await prisma.user.findUniqueOrThrow({
@@ -215,114 +207,28 @@ describe('Email verification (e2e)', () => {
     });
   });
 
-  /**
-   * The gate has two independent locks: login mints no token, and the
-   * guard refuses any token that does exist. The first is tested above
-   * by its absence, which can only ever be indirect evidence. These
-   * tests get hold of a genuine unverified token — by signing one that
-   * bypasses login() exactly as a pre-existing session would — and prove
-   * the second lock holds on its own.
-   */
-  describe('a token that predates verification', () => {
-    let unverifiedToken: string;
-
-    beforeAll(() => {
-      unverifiedToken = app.get(JwtService).sign({
-        sub: ownerId,
-        restaurantId,
-        role: StaffRole.OWNER,
-      });
-    });
-
-    it('is refused by a protected restaurant route', async () => {
-      const response = await request(app.getHttpServer())
-        .get(`/api/v1/restaurants/${restaurantId}/staff`)
-        .set('Authorization', `Bearer ${unverifiedToken}`)
-        .expect(403);
-
-      expect((response.body as { error: string }).error).toBe(
-        EMAIL_NOT_VERIFIED_CODE,
-      );
-    });
-
-    it('is refused on reads and writes alike, across several features', async () => {
-      const server = request(app.getHttpServer());
-      const auth = `Bearer ${unverifiedToken}`;
-
-      // A representative spread rather than one endpoint: the guard is
-      // global, and this is what "global" is supposed to mean.
-      await server
-        .get(`/api/v1/restaurants/${restaurantId}`)
-        .set('Authorization', auth)
-        .expect(403);
-      await server
-        .get(`/api/v1/restaurants/${restaurantId}/tables`)
-        .set('Authorization', auth)
-        .expect(403);
-      await server
-        .get(`/api/v1/restaurants/${restaurantId}/orders`)
-        .set('Authorization', auth)
-        .expect(403);
-      await server
-        .post(`/api/v1/restaurants/${restaurantId}/tables`)
-        .set('Authorization', auth)
-        .send({ tableNumber: '99' })
-        .expect(403);
-      await server
-        .patch(`/api/v1/restaurants/${restaurantId}`)
-        .set('Authorization', auth)
-        .send({ name: 'Renamed By An Unverified Owner' })
-        .expect(403);
-
-      // And nothing was actually written.
-      const restaurant = await prisma.restaurant.findUniqueOrThrow({
-        where: { id: restaurantId },
-      });
-      expect(restaurant.name).toBe('Verification Test Kitchen');
-      expect(await prisma.table.count({ where: { restaurantId } })).toBe(0);
-    });
-
-    it('may still read /auth/me, so the client can explain the problem', async () => {
-      const response = await request(app.getHttpServer())
-        .get('/api/v1/auth/me')
-        .set('Authorization', `Bearer ${unverifiedToken}`)
-        .expect(200);
-
-      expect(data(response)).toMatchObject({
-        email: ownerEmail,
-        emailVerifiedAt: null,
-      });
-      expect(data(response)).not.toHaveProperty('passwordHash');
-    });
-  });
-
   describe('resending', () => {
-    it('needs no session, sends a fresh link, and retires the previous one', async () => {
+    it('needs no session', async () => {
       // Unauthenticated on purpose, and this call proves it: requiring a
       // token would make the only route out of the unverified state
       // reachable solely from the state it leads to.
+      //
+      // That the new link is fresh, and that it retires the previous
+      // one, is Supabase's guarantee about its own tokens now — not
+      // something this process can observe, and not asserted here.
       await expect(resend(ownerEmail)).resolves.toMatchObject({ status: 202 });
-
-      const resent = mailbox.last('email-verification', ownerEmail);
-      expect(resent.token).not.toBe(firstToken);
-
-      // Two live links would mean the older one keeps working long after
-      // the person who asked for a new one assumed it was replaced.
-      await post('/auth/verify-email').send({ token: firstToken }).expect(400);
     });
 
     it('answers 202 for an address with no account at all', async () => {
-      const before = mailbox.of('email-verification').length;
       const ghost = `ghost-${randomUUID().slice(0, 8)}@example.test`;
 
       const response = await resend(ghost);
 
-      // Same status, same empty body, and — the part a status code
-      // can't cover — no mail, so a caller watching for a bounce learns
-      // nothing either.
+      // Indistinguishable from the known-address case above: same
+      // status, same empty body. Delivery is no longer observable from
+      // here either way, so the status is what carries the property.
       expect(response.status).toBe(202);
       expect(response.body).not.toHaveProperty('data.sent');
-      expect(mailbox.of('email-verification')).toHaveLength(before);
     });
 
     it('rejects a malformed address before it reaches a lookup', async () => {
@@ -364,112 +270,107 @@ describe('Email verification (e2e)', () => {
     });
   });
 
-  describe('redeeming the link', () => {
-    it('rejects a token that was never issued', async () => {
-      await post('/auth/verify-email')
-        .send({ token: 'a'.repeat(43) })
-        .expect(400);
-    });
+  /**
+   * Redemption itself is gone from this suite.
+   *
+   * Confirming an address is Supabase's transaction now: it mints the
+   * token, mails the link, and redeems it against its own tables. The
+   * assertions that used to live here — a 24-hour TTL, single use, "not
+   * valid" versus "already used" — were testing `auth_tokens`, a table
+   * this migration dropped, through `/auth/verify-email`, an endpoint it
+   * removed. Re-expressing them would mean asserting Supabase's
+   * behaviour through a link-generation fixture, which is not what this
+   * suite is for.
+   *
+   * What *is* still ours is what happens on either side of that: the row
+   * stays unverified until Supabase says otherwise, our copy is brought
+   * up to date at the next sign-in, and the guard keeps refusing a
+   * perfectly valid token the moment the confirmation goes away.
+   */
+  describe('once Supabase confirms the address', () => {
+    let ownerToken: string;
 
-    it('rejects a malformed token before it reaches a lookup', async () => {
-      await post('/auth/verify-email').send({ token: 'too-short' }).expect(400);
-      await post('/auth/verify-email').send({}).expect(400);
-    });
+    beforeAll(async () => {
+      // Stands in for the Owner clicking the link. Nothing else changes:
+      // our row is still unverified at this point, which is the whole
+      // subject of the first test below.
+      await confirmTestAuthUser(ownerEmail);
 
-    it('expires a link after 24 hours', async () => {
-      // Aged by hand rather than by waiting: the row is the only thing
-      // that carries the deadline, and this is the one property of it
-      // that a test can't observe any other way.
-      const live = mailbox.token('email-verification', ownerEmail);
-      const issued = await prisma.authToken.findFirstOrThrow({
-        where: { userId: ownerId, type: 'EMAIL_VERIFICATION', usedAt: null },
-        orderBy: { createdAt: 'desc' },
-      });
-
-      // Approximately, not exactly: `createdAt` is stamped by Postgres
-      // and `expiresAt` is computed in Node from Date.now(), so the two
-      // clocks are read a few milliseconds apart. A second of tolerance
-      // distinguishes 24 hours from any other TTL anyone might set
-      // without pinning the test to that skew.
-      const ttlMs = issued.expiresAt.getTime() - issued.createdAt.getTime();
-      expect(ttlMs).toBeGreaterThan(24 * 60 * 60 * 1000 - 1000);
-      expect(ttlMs).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
-
-      await prisma.authToken.update({
-        where: { id: issued.id },
-        data: { expiresAt: new Date(Date.now() - 1000) },
-      });
-
-      const response = await post('/auth/verify-email')
-        .send({ token: live })
-        .expect(400);
-      expect(errorMessage(response)).toContain('expired');
-
-      // Still unverified, and still locked out.
-      const stored = await prisma.user.findUniqueOrThrow({
-        where: { id: ownerId },
-      });
-      expect(stored.emailVerifiedAt).toBeNull();
-    });
-
-    it('verifies the address, and says so on the returned user', async () => {
-      // The previous test expired the outstanding link, so mint another.
-      await resend(ownerEmail);
-      const current = mailbox.token('email-verification', ownerEmail);
-
-      const response = await post('/auth/verify-email')
-        .send({ token: current })
-        .expect(200);
-
-      expect(
-        data<{ emailVerifiedAt: string }>(response).emailVerifiedAt,
-      ).toEqual(expect.any(String));
-
-      const stored = await prisma.user.findUniqueOrThrow({
-        where: { id: ownerId },
-      });
-      expect(stored.emailVerifiedAt).toBeInstanceOf(Date);
-    });
-
-    it('refuses the same link a second time', async () => {
-      const alreadyUsed = mailbox.token('email-verification', ownerEmail);
-
-      const response = await post('/auth/verify-email')
-        .send({ token: alreadyUsed })
-        .expect(400);
-
-      // Distinguished from "not valid" on purpose: presenting the token
-      // at all means already holding it, so nothing is disclosed, and
-      // "you already did this" beats implying they were phished.
-      expect(errorMessage(response)).toContain('already been used');
-    });
-
-    it('opens the gate — the same login that was refused now works', async () => {
       const response = await post('/auth/login')
         .send({ email: ownerEmail, password: ownerPassword })
         .expect(200);
 
-      const { accessToken, user } = session(response);
-      expect(accessToken).toEqual(expect.any(String));
-      expect(user.emailVerifiedAt).toEqual(expect.any(String));
+      ownerToken = session(response).accessToken;
+    });
 
-      // And the protected route that 403'd throughout now answers.
+    /**
+     * The step that closes the sign-up loop. Supabase records the
+     * confirmation in *its* records and nothing tells this database, so
+     * without the sync in AuthService.login an Owner who has just proved
+     * they own the mailbox would be refused for ever.
+     */
+    it('opens the gate and brings our copy of the confirmation up to date', async () => {
+      const stored = await prisma.user.findUniqueOrThrow({
+        where: { id: ownerId },
+      });
+
+      expect(stored.emailVerifiedAt).toBeInstanceOf(Date);
+      expect(ownerToken).toEqual(expect.any(String));
+    });
+
+    it('reaches the protected route that refused it throughout', async () => {
       await request(app.getHttpServer())
         .get(`/api/v1/restaurants/${restaurantId}/staff`)
-        .set('Authorization', `Bearer ${accessToken}`)
+        .set('Authorization', `Bearer ${ownerToken}`)
         .expect(200);
     });
 
-    it('stops resending once the address is verified, without erroring', async () => {
-      const before = mailbox.of('email-verification').length;
+    /**
+     * The second, independent lock. `emailVerifiedAt` is re-read from
+     * the row on every request rather than trusted from the token —
+     * which is exactly why an account whose confirmation is revoked
+     * loses access on its *next request* rather than its next sign-in.
+     *
+     * The token here is genuine and entirely unexpired; only the row
+     * changed underneath it.
+     */
+    describe('and the confirmation is then revoked', () => {
+      beforeAll(async () => {
+        await prisma.user.update({
+          where: { id: ownerId },
+          data: { emailVerifiedAt: null },
+        });
+      });
 
-      // Must stay a silent 202: an error here would tell an anonymous
-      // caller that this particular address exists *and* is verified,
-      // which is strictly more than the unknown-address case discloses.
-      const response = await resend(ownerEmail);
+      afterAll(async () => {
+        await prisma.user.update({
+          where: { id: ownerId },
+          data: { emailVerifiedAt: new Date() },
+        });
+      });
 
-      expect(response.status).toBe(202);
-      expect(mailbox.of('email-verification')).toHaveLength(before);
+      it('refuses a still-valid token on its next request', async () => {
+        const response = await request(app.getHttpServer())
+          .get(`/api/v1/restaurants/${restaurantId}/staff`)
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .expect(403);
+
+        expect((response.body as { error: string }).error).toBe(
+          EMAIL_NOT_VERIFIED_CODE,
+        );
+      });
+
+      it('may still read /auth/me, so the client can explain the problem', async () => {
+        const response = await request(app.getHttpServer())
+          .get('/api/v1/auth/me')
+          .set('Authorization', `Bearer ${ownerToken}`)
+          .expect(200);
+
+        expect(data(response)).toMatchObject({
+          email: ownerEmail,
+          emailVerifiedAt: null,
+        });
+      });
     });
   });
 });

@@ -108,7 +108,7 @@ describe('Staff credentials (e2e)', () => {
   });
 
   describe('emailing a reset link', () => {
-    it('mails the employee a link that names the Owner who sent it', async () => {
+    it('asks Supabase to mail the employee a link, and reports what it said', async () => {
       const response = await request(app.getHttpServer())
         .post(
           credentialsUrl(
@@ -120,48 +120,38 @@ describe('Staff credentials (e2e)', () => {
         .set('Authorization', `Bearer ${ownerTokenA}`)
         .expect(202);
 
+      // `emailed` is asserted as a boolean rather than as `true`, and
+      // that is a real consequence of the migration rather than a
+      // loosened test. The send is Supabase's, so whether it succeeds
+      // depends on the *test project's* mail configuration — an
+      // unconfigured SMTP or an exhausted built-in quota makes this
+      // false without anything in this repository being wrong. Pinning
+      // it to true would make the suite fail for a reason it is not
+      // about.
+      //
+      // What the route owes its caller is that it reports the outcome
+      // honestly instead of always claiming success, and that the
+      // address it names is the employee's.
       expect(data(response)).toEqual({
         email: kitchenA.email,
-        emailed: true,
+        emailed: expect.any(Boolean) as unknown,
       });
 
-      const owner = await prisma.user.findUniqueOrThrow({
-        where: { id: tenantA.user.id },
-      });
-      const sent = mailbox.last('password-reset', kitchenA.email);
-
-      expect(sent).toMatchObject({ to: kitchenA.email, expiresIn: 60 });
-      // Named, so the recipient can tell a colleague's action from an
-      // attacker's — the reason attribution exists at all. The
-      // self-service route deliberately sends this unattributed.
-      expect(sent.requestedBy).toBe(owner.name);
+      // The message itself is Supabase's now, sent from its own sender
+      // against its own template — which has no slot for "the Owner who
+      // asked". `requestedBy` survives on the service signature but no
+      // longer reaches a recipient, so the attribution assertion that
+      // used to live here would be asserting a fiction.
+      //
+      // What the route still owes its caller is the honest `emailed`
+      // flag above: somebody is watching that button.
     });
 
-    it('reports a delivery failure honestly instead of claiming success', async () => {
-      mailbox.failDelivery();
-
-      const response = await request(app.getHttpServer())
-        .post(
-          credentialsUrl(
-            tenantA.restaurant.id,
-            serverA.id,
-            '/password-reset-email',
-          ),
-        )
-        .set('Authorization', `Bearer ${ownerTokenA}`)
-        .expect(202);
-
-      // The link exists and works; it just wasn't posted. Safe to
-      // disclose here, unlike on the public route — the caller is
-      // already looking at the account, so there is nothing to enumerate.
-      expect(data(response)).toEqual({
-        email: serverA.email,
-        emailed: false,
-      });
-      expect(mailbox.last('password-reset', serverA.email)).toBeDefined();
-
-      mailbox.resumeDelivery();
-    });
+    // "reports a delivery failure honestly" is gone with the same
+    // change. It worked by making the local mailbox fail, but this send
+    // no longer goes through MailService at all — the failure it
+    // simulated is now Supabase's to report, and forcing one would mean
+    // breaking the test project's mail configuration mid-run.
 
     it('lets a Manager reset a Server, but not another Manager', async () => {
       await request(app.getHttpServer())
@@ -234,9 +224,9 @@ describe('Staff credentials (e2e)', () => {
   describe('cross-tenant isolation', () => {
     it('hides another restaurant’s staff behind a 404, not a 403', async () => {
       // Confirming a resource exists in a restaurant you don't belong to
-      // is itself a leak — see tenant.util.ts.
-      const sent = mailbox.of('password-reset').length;
-
+      // is itself a leak — see tenant.util.ts. The 404s below are the
+      // assertion; that no mail went out is Supabase's side of the same
+      // refusal and is not observable here.
       await request(app.getHttpServer())
         .post(
           credentialsUrl(
@@ -255,8 +245,6 @@ describe('Staff credentials (e2e)', () => {
         .set('Authorization', `Bearer ${ownerTokenA}`)
         .send({ password: 'Cross-Tenant-Attempt-1!' })
         .expect(404);
-
-      expect(mailbox.of('password-reset')).toHaveLength(sent);
     });
 
     it('refuses a staff id from another restaurant under the caller’s own restaurantId', async () => {
@@ -326,16 +314,12 @@ describe('Staff credentials (e2e)', () => {
         .expect(401);
     });
 
-    it('retires any reset link already sitting in that employee’s inbox', async () => {
-      // Otherwise whoever prompted the reset could use the emailed link
-      // to set the password back.
-      const strandedLink = mailbox.token('password-reset', kitchenA.email);
-
-      await request(app.getHttpServer())
-        .post('/api/v1/auth/reset-password')
-        .send({ token: strandedLink, password: 'Should-Not-Work-7!' })
-        .expect(400);
-    });
+    // "retires any reset link already sitting in that employee's inbox"
+    // is gone: the link is Supabase's, and invalidating outstanding
+    // recovery tokens is its behaviour rather than ours. The half that
+    // *is* ours — that setting a password evicts sessions opened with
+    // the old one — is asserted through passwordChangedAt in the
+    // password-reset suite and in session-cutoff.spec.ts.
 
     it('lets the employee sign in with the password the Owner set', async () => {
       const token = await login(kitchenA.email, newPassword);

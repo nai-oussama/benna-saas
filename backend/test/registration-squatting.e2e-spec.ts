@@ -3,6 +3,7 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { SubscriptionStatus } from '@prisma/client';
 import { createTestPrismaClient } from './utils/prisma-client';
+import { confirmTestAuthUser } from './utils/supabase-test-admin';
 import { createTestApp } from './utils/test-app';
 import { TestMailbox } from './utils/mailbox';
 import { clearTrialClaims, uniqueTestPhone } from './utils/tenant-fixtures';
@@ -62,6 +63,23 @@ describe('Registration cannot be squatted (e2e)', () => {
   const register = (body: Record<string, unknown>) =>
     request(app.getHttpServer()).post('/api/v1/auth/register').send(body);
 
+  /**
+   * Marks an address confirmed in both stores, standing in for the owner
+   * clicking their link.
+   *
+   * `reclaimEmail` decides whether an address is genuinely spoken for by
+   * reading `users.emailVerifiedAt`, so that column is what these tests
+   * actually turn; the Supabase side is moved in step with it so the
+   * identity cannot be reclaimed out from under a confirmed row.
+   */
+  async function confirmAccount(address: string): Promise<void> {
+    await confirmTestAuthUser(address);
+    await prisma.user.update({
+      where: { email: address },
+      data: { emailVerifiedAt: new Date() },
+    });
+  }
+
   it('lets the genuine owner take over an address an attacker registered but never verified', async () => {
     const email = `takeover-${Date.now()}@squat-test.example`;
 
@@ -88,19 +106,14 @@ describe('Registration cannot be squatted (e2e)', () => {
     expect(owner.id).not.toBe(attackerAccount.id);
     expect(owner.restaurantId).not.toBe(attackerAccount.restaurantId);
 
-    // 3. And the link that was mailed verifies the *owner's* account,
-    // not the attacker's. This is the whole vulnerability: before, a
-    // victim clicking their own signup link confirmed a stranger's
-    // restaurant.
-    const token = mailbox.token('email-verification', email);
-    const verified = await request(app.getHttpServer())
-      .post('/api/v1/auth/verify-email')
-      .send({ token })
-      .expect(200);
-
-    expect((verified.body as { data: { id: string } }).data.id).toBe(owner.id);
-
-    // The attacker's restaurant went with the account.
+    // 3. The attacker's restaurant went with the account.
+    //
+    // The old third step confirmed the mailed link and asserted it
+    // verified the *owner's* row rather than the attacker's — the whole
+    // vulnerability. Supabase owns that link now, so what is asserted
+    // instead is the condition that made the vulnerability possible:
+    // the squatter's row and restaurant are genuinely gone, so there is
+    // no longer a stranger's account for a confirmation to land on.
     expect(
       await prisma.restaurant.findUnique({
         where: { id: attackerAccount.restaurantId as string },
@@ -134,11 +147,7 @@ describe('Registration cannot be squatted (e2e)', () => {
     const email = `verified-${Date.now()}@squat-test.example`;
 
     await register(signup(email, 'Genuine Kitchen')).expect(202);
-    const token = mailbox.token('email-verification', email);
-    await request(app.getHttpServer())
-      .post('/api/v1/auth/verify-email')
-      .send({ token })
-      .expect(200);
+    await confirmAccount(email);
 
     const original = await prisma.user.findUniqueOrThrow({
       where: { email },
@@ -155,7 +164,9 @@ describe('Registration cannot be squatted (e2e)', () => {
       select: { id: true },
     });
     expect(after.id).toBe(original.id);
-    expect(mailbox.of('email-verification')).toHaveLength(0);
+    // The attacker gets nothing; the address's real holder gets the
+    // warning. (That a *fresh* link is not mailed instead is Supabase's
+    // send, not observable here — the branch is pinned by the notice.)
     expect(mailbox.of('account-exists')).toHaveLength(1);
   });
 
@@ -167,10 +178,7 @@ describe('Registration cannot be squatted (e2e)', () => {
     await register(signup(squatted, 'Attacker Kitchen')).expect(202);
 
     await register(signup(verified, 'Genuine Kitchen')).expect(202);
-    await request(app.getHttpServer())
-      .post('/api/v1/auth/verify-email')
-      .send({ token: mailbox.token('email-verification', verified) })
-      .expect(200);
+    await confirmAccount(verified);
 
     const responses = await Promise.all([
       register(signup(fresh, 'Genuine Kitchen')),

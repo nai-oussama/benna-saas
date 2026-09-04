@@ -98,6 +98,50 @@ export async function deleteTestAuthUsers(ids: string[]): Promise<void> {
   }
 }
 
+/**
+ * Confirms an address that already has an identity, without a link.
+ *
+ * Stands in for "the Owner clicked the link in their email" for tests
+ * whose subject is what happens *after* confirmation — the trial
+ * countdown, the squatting rules — rather than the confirming itself.
+ *
+ * Registering through the API deliberately leaves the account
+ * unconfirmed, and Supabase then refuses to open a session for it at
+ * all. Marking only `users.emailVerifiedAt` is not enough and fails in a
+ * confusing way: our own gate opens, but `signInWithPassword` still
+ * refuses, so the request comes back 403 from a row that looks verified.
+ * Both sides have to move, and this is the Supabase half.
+ *
+ * Redeeming a real recovery or confirmation link is a different thing
+ * and is deliberately not offered here — that needs admin link
+ * generation, and those assertions were removed rather than faked.
+ */
+export async function confirmTestAuthUser(email: string): Promise<void> {
+  const { data, error: lookupError } = await admin().auth.admin.listUsers();
+
+  if (lookupError) {
+    throw new Error(
+      `Could not list identities to confirm ${email}: ${lookupError.message}`,
+    );
+  }
+
+  const found = data.users.find(
+    (candidate) => candidate.email?.toLowerCase() === email.toLowerCase(),
+  );
+
+  if (!found) {
+    throw new Error(`No Supabase identity for ${email} to confirm.`);
+  }
+
+  const { error } = await admin().auth.admin.updateUserById(found.id, {
+    email_confirm: true,
+  });
+
+  if (error) {
+    throw new Error(`Could not confirm ${email}: ${error.message}`);
+  }
+}
+
 /** Whether an identity still exists — for specs asserting on deletion. */
 export async function testAuthUserExists(id: string): Promise<boolean> {
   const { data, error } = await admin().auth.admin.getUserById(id);

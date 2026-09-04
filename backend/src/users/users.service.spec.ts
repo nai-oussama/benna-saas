@@ -1,5 +1,7 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { Prisma, StaffRole } from '@prisma/client';
+import { AccountProvisioningService } from '../auth/account-provisioning.service';
+import { SupabaseAdminService } from '../auth/supabase/supabase-admin.service';
 import { PrismaService } from '../database';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { SafeUser } from './safe-user';
@@ -31,12 +33,56 @@ function stubSubscriptions() {
   } as unknown as SubscriptionsService;
 }
 
+/** The id the provisioning stub below hands to the insert callback. */
+const AUTH_USER_ID = 'auth-user-1';
+
+/**
+ * Creating a staff account now mints the Supabase identity first and
+ * inserts the Postgres row inside a callback, so that a row which never
+ * materialises leaves no identity behind (see
+ * AccountProvisioningService.withAuthUser).
+ *
+ * The stub runs the callback against a fixed id and lets any failure
+ * propagate untouched, which is precisely the contract the cases below
+ * rely on: the real implementation deletes the identity and re-throws the
+ * *original* error, so every "reports a duplicate as a conflict"
+ * assertion here is really asserting that the original error survives the
+ * wrapper unchanged.
+ */
+function stubProvisioning() {
+  return {
+    withAuthUser: jest.fn(
+      (_input: unknown, work: (authUserId: string) => Promise<unknown>) =>
+        work(AUTH_USER_ID),
+    ),
+  } as unknown as AccountProvisioningService;
+}
+
+/**
+ * Only `deleteUser` is reached directly — account *creation* goes through
+ * the provisioning collaborator above, which owns the Supabase call.
+ */
+function stubSupabase() {
+  return {
+    deleteUser: jest.fn().mockResolvedValue(undefined),
+  } as unknown as SupabaseAdminService;
+}
+
+function buildService(
+  prisma: PrismaService,
+  supabase: SupabaseAdminService = stubSupabase(),
+): UsersService {
+  return new UsersService(
+    prisma,
+    stubSubscriptions(),
+    supabase,
+    stubProvisioning(),
+  );
+}
+
 describe('UsersService', () => {
   describe('assertCanManageRole', () => {
-    const service = new UsersService(
-      {} as unknown as PrismaService,
-      stubSubscriptions(),
-    );
+    const service = buildService({} as unknown as PrismaService);
 
     it('lets an Owner create any hall-staff role', () => {
       for (const target of [
@@ -97,7 +143,7 @@ describe('UsersService', () => {
           create: jest.fn().mockRejectedValue(uniqueViolation(['email'])),
         },
       } as unknown as PrismaService;
-      const service = new UsersService(prisma, stubSubscriptions());
+      const service = buildService(prisma);
 
       await expect(
         service.createStaffUser('r1', { ...newCook, email: 'taken@e.test' }),
@@ -113,7 +159,7 @@ describe('UsersService', () => {
           create,
         },
       } as unknown as PrismaService;
-      const service = new UsersService(prisma, stubSubscriptions());
+      const service = buildService(prisma);
 
       await expect(service.createStaffUser('r1', newCook)).rejects.toThrow(
         ConflictException,
@@ -140,7 +186,7 @@ describe('UsersService', () => {
         restaurant: { findUnique: jest.fn().mockResolvedValue({ id: 'r1' }) },
         user: { findFirst, create },
       } as unknown as PrismaService;
-      const service = new UsersService(prisma, stubSubscriptions());
+      const service = buildService(prisma);
 
       const result = await service.createStaffUser('r1', {
         email: 'yacine@example.test',
@@ -175,10 +221,7 @@ describe('UsersService', () => {
         user: { findFirst: jest.fn().mockResolvedValue(null), create },
       } as unknown as PrismaService;
 
-      await new UsersService(prisma, stubSubscriptions()).createStaffUser(
-        'r1',
-        newCook,
-      );
+      await buildService(prisma).createStaffUser('r1', newCook);
 
       const [[createCall]] = create.mock.calls as [
         [{ data: { roleSlot: StaffRole | null } }],
@@ -200,7 +243,7 @@ describe('UsersService', () => {
             create: jest.fn().mockRejectedValue(uniqueViolation(target)),
           },
         } as unknown as PrismaService;
-        const service = new UsersService(prisma, stubSubscriptions());
+        const service = buildService(prisma);
 
         await expect(service.createStaffUser('r1', newCook)).rejects.toThrow(
           /already has a Kitchen Staff account/,
@@ -220,12 +263,59 @@ describe('UsersService', () => {
           delete: deleteUser,
         },
       } as unknown as PrismaService;
-      const service = new UsersService(prisma, stubSubscriptions());
+      const service = buildService(prisma);
 
       await expect(service.removeStaffUser('r1', 'u1')).rejects.toThrow(
         /not found/,
       );
       expect(deleteUser).not.toHaveBeenCalled();
+    });
+
+    /**
+     * Removing an employee has to remove the credential too. Deleting
+     * only the Postgres row would leave a working Supabase identity for
+     * an address the restaurant believes it has revoked — sign-in would
+     * still succeed, and the account would fail open at
+     * AuthService.login's orphan check rather than at the password.
+     *
+     * Postgres first, Supabase second, for the reason spelled out on
+     * AccountProvisioningService.reclaimEmail: if the second delete
+     * fails, what survives is an auth-only orphan the sweep can find,
+     * whereas the reverse order frees the address while the row that
+     * owns it is still there.
+     */
+    it('deletes the Supabase identity alongside the row', async () => {
+      const prismaDelete = jest.fn().mockResolvedValue(undefined);
+      const prisma = {
+        user: {
+          findUnique: jest.fn().mockResolvedValue({
+            id: 'u1',
+            restaurantId: 'r1',
+            email: 'cook@example.test',
+            name: 'New Cook',
+            role: StaffRole.KITCHEN_STAFF,
+            emailVerifiedAt: null,
+            createdAt: new Date('2026-01-01'),
+            updatedAt: new Date('2026-01-01'),
+          }),
+          delete: prismaDelete,
+        },
+      } as unknown as PrismaService;
+      // Held as its own reference rather than reached for through the
+      // service: `expect(supabase.deleteUser)` detaches the method from
+      // its object, which is exactly what the unbound-method rule is
+      // there to catch.
+      const deleteIdentity = jest.fn().mockResolvedValue(undefined);
+      const service = buildService(prisma, {
+        deleteUser: deleteIdentity,
+      } as unknown as SupabaseAdminService);
+
+      await service.removeStaffUser('r1', 'u1');
+
+      expect(prismaDelete).toHaveBeenCalledWith({ where: { id: 'u1' } });
+      // Same id in both stores — the pairing the migration replaced the
+      // foreign key with (see the User.id comment in schema.prisma).
+      expect(deleteIdentity).toHaveBeenCalledWith('u1');
     });
   });
 });

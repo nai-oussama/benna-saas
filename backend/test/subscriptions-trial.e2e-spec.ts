@@ -5,6 +5,7 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { data } from './utils/response';
 import { createTestPrismaClient } from './utils/prisma-client';
+import { confirmTestAuthUser } from './utils/supabase-test-admin';
 import { clearTrialClaims, uniqueTestPhone } from './utils/tenant-fixtures';
 import { createTestApp } from './utils/test-app';
 
@@ -261,8 +262,13 @@ describe('Subscription trial (e2e)', () => {
       password: 'a-long-enough-password',
     });
 
-    // Registration leaves the account unverified by design; verify it
+    // Registration leaves the account unverified by design; confirm it
     // directly so this test can talk to the API as the Owner.
+    //
+    // Both stores, not just ours. Supabase refuses to open a session for
+    // an unconfirmed address, so stamping only `emailVerifiedAt` leaves
+    // a row that looks verified behind a sign-in that still fails.
+    await confirmTestAuthUser(email);
     await prisma.user.update({
       where: { email: email.toLowerCase() },
       data: { emailVerifiedAt: new Date() },

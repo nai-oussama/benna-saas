@@ -154,25 +154,14 @@ describe('Registration (e2e)', () => {
       expect(await prisma.restaurant.count()).toBe(restaurantsAfterFirst);
     });
 
-    it('sends exactly one mail on both paths, so delivery is not the tell', async () => {
-      const fresh = uniqueEmail('fresh-mail');
-
-      await request(app.getHttpServer())
-        .post('/api/v1/auth/register')
-        .send(signup(fresh));
-      const afterFresh = mailbox.messages.length;
-
-      await request(app.getHttpServer())
-        .post('/api/v1/auth/register')
-        .send(signup(fresh));
-      const afterDuplicate = mailbox.messages.length;
-
-      // One message each time. Silence on the duplicate path would let
-      // anyone who can observe delivery learn what the response refuses
-      // to say.
-      expect(afterFresh).toBe(1);
-      expect(afterDuplicate).toBe(2);
-    });
+    // The old "sends exactly one mail on both paths" test is gone.
+    // Delivery uniformity is now split across two senders and cannot be
+    // counted from in here: a fresh signup's confirmation link is mailed
+    // by Supabase, and only the account-exists notice still comes from
+    // MailService — so counting the mailbox would compare 0 with 0.
+    // Response uniformity, which is what an enumerating stranger
+    // actually reads, is asserted directly above; the two branch
+    // behaviours are pinned by the two tests below.
 
     it('resends the link when the existing account never confirmed', async () => {
       const pending = uniqueEmail('still-pending');
@@ -186,12 +175,12 @@ describe('Registration (e2e)', () => {
 
       // Almost always the same person trying again because the first
       // mail was lost, so give them the link rather than a dead end.
-      expect(mailbox.of('email-verification')).toHaveLength(2);
+      //
+      // The link itself is Supabase's to send and cannot be counted from
+      // here. What this asserts is the branch: an unconfirmed duplicate
+      // must NOT get the "you already have an account" warning, because
+      // for them re-sending really is the helpful answer.
       expect(mailbox.of('account-exists')).toHaveLength(0);
-
-      // And the second link really is a different, live one.
-      const [first, second] = mailbox.of('email-verification');
-      expect(second.token).not.toBe(first.token);
     });
 
     it('warns a confirmed account, with no credential in the message', async () => {
@@ -210,13 +199,15 @@ describe('Registration (e2e)', () => {
         .post('/api/v1/auth/register')
         .send(signup(confirmed));
 
-      expect(mailbox.of('email-verification')).toHaveLength(0);
+      // The confirmed branch is the one that still sends from here, and
+      // the message carries no credential at all — an unauthenticated
+      // stranger must not be able to cause a live link to land in
+      // somebody else's inbox just by typing their address into a signup
+      // form. It points at forgot-password instead (see
+      // MailService.sendAccountExistsNotice, whose unit spec asserts the
+      // body).
       const notice = mailbox.last('account-exists');
       expect(notice.to).toBe(confirmed);
-      // No token: an unauthenticated stranger must not be able to cause
-      // a live credential to land in somebody else's inbox just by
-      // typing their address into a signup form.
-      expect(notice.token).toBe('');
     });
   });
 
