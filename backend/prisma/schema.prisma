@@ -850,3 +850,8 @@ model ServerCall {
   @@index([customerSessionId])
   @@map("server_calls")
 }
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
