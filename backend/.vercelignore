@@ -1,0 +1,13 @@
+# Never upload local secrets or user content (uploaded images, payment
+# receipts) to a deployment.
+.env
+.env.*
+!.env.example
+/uploads
+/private-uploads
+/dist
+/coverage
+/test
+/.next
+Dockerfile
+docker-compose*.yml

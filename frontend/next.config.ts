@@ -56,6 +56,22 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   headers: () =>
     Promise.resolve([{ source: "/:path*", headers: securityHeaders }]),
+  // When deployed, the API is served through this origin rather than
+  // called cross-site. The customer session is a cookie, and on two
+  // different *.vercel.app hosts (separate sites — vercel.app is on the
+  // public suffix list) it would be a third-party cookie, which Safari
+  // and increasingly Chrome refuse to store. Proxied, it's first-party.
+  //
+  // Point NEXT_PUBLIC_API_URL at this app's own origin + /api/v1 to use
+  // it; unset (local dev), nothing is rewritten.
+  rewrites: () => {
+    const apiOrigin = process.env.API_PROXY_ORIGIN;
+    return Promise.resolve(
+      apiOrigin
+        ? [{ source: "/api/:path*", destination: `${apiOrigin}/api/:path*` }]
+        : [],
+    );
+  },
 };
 
 export default nextConfig;
