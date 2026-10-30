@@ -213,3 +213,19 @@ export async function purgeTestAuthUsers(): Promise<number> {
 
   return purged;
 }
+
+/**
+ * Deletes Storage objects a test uploaded. Best-effort, like the auth
+ * cleanup above: a leftover test image costs a few bytes, a thrown
+ * teardown hides the real failure.
+ */
+export async function removeTestStorageObjects(
+  bucket: string,
+  paths: string[],
+): Promise<void> {
+  if (paths.length === 0) {
+    return;
+  }
+
+  await admin().storage.from(bucket).remove(paths);
+}

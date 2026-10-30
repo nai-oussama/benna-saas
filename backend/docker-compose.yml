@@ -72,6 +72,11 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-restaurant_saas}?schema=public
     ports:
       - '${PORT:-3000}:3000'
+    # Uploaded images and payment receipts live on disk; without volumes
+    # they vanish every time the container is recreated.
+    volumes:
+      - uploads_data:/app/uploads
+      - payment_proofs_data:/app/private-uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -87,6 +92,10 @@ services:
 volumes:
   postgres_data:
     name: restaurant-saas-postgres-data
+  uploads_data:
+    name: restaurant-saas-uploads
+  payment_proofs_data:
+    name: restaurant-saas-payment-proofs
 
 networks:
   restaurant-saas-network:

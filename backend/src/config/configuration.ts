@@ -82,6 +82,10 @@ export interface AppConfig {
     secret: string;
     ttlSeconds: number;
   };
+  /** Signs Supabase Realtime topic names (see realtime-topics.ts). */
+  realtime: {
+    channelSecret: string;
+  };
   mail: {
     /** Resend API key. Undefined is a supported state, not a
      * misconfiguration: without it MailService logs each message (link
@@ -96,14 +100,7 @@ export interface AppConfig {
     appUrl: string;
   };
   uploads: {
-    /** Where uploaded images are written, and served back from. */
-    directory: string;
     maxBytes: number;
-    /** Pins the origin in returned image URLs. Left undefined in dev, so
-     * an upload is echoed back on whichever host the client used (Mac
-     * localhost or LAN IP); set it in production, where the reverse
-     * proxy's public host is the only correct answer. */
-    publicBaseUrl: string | undefined;
   };
   /**
    * The PRO plan and how a restaurant pays for it. Every value a client
@@ -137,15 +134,6 @@ export interface AppConfig {
       /** Where an Owner should turn if a payment goes wrong. Optional. */
       supportContact: string | undefined;
     };
-    /**
-     * Where payment receipts are written. Deliberately a *different*
-     * directory from `uploads.directory`, which main.ts serves to the
-     * whole internet as static files — a receipt naming a card and an
-     * amount must never be one guessed URL away from public. Nothing
-     * serves this directory; the only way back out is the authorized
-     * endpoint (see PaymentProofsService).
-     */
-    proofDirectory: string;
     proofMaxBytes: number;
   };
 }
@@ -245,6 +233,9 @@ export default (): AppConfig => ({
       10,
     ),
   },
+  realtime: {
+    channelSecret: process.env.REALTIME_CHANNEL_SECRET ?? '',
+  },
   mail: {
     // Empty string treated as absent, so commenting the value out and
     // blanking it behave the same way.
@@ -253,9 +244,7 @@ export default (): AppConfig => ({
     appUrl: process.env.APP_URL ?? 'http://localhost:3001',
   },
   uploads: {
-    directory: process.env.UPLOAD_DIR ?? './uploads',
     maxBytes: parseInt(process.env.UPLOAD_MAX_BYTES ?? '5242880', 10),
-    publicBaseUrl: process.env.PUBLIC_BASE_URL || undefined,
   },
   billing: {
     trialDays: parseInt(process.env.BILLING_TRIAL_DAYS ?? '15', 10),
@@ -269,8 +258,6 @@ export default (): AppConfig => ({
       instructions: process.env.EDAHABIA_INSTRUCTIONS || undefined,
       supportContact: process.env.BILLING_SUPPORT_CONTACT || undefined,
     },
-    proofDirectory:
-      process.env.PAYMENT_PROOF_DIR ?? './private-uploads/payment-proofs',
     proofMaxBytes: parseInt(
       process.env.PAYMENT_PROOF_MAX_BYTES ?? '5242880',
       10,

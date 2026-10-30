@@ -103,15 +103,6 @@ export async function createTestApp(
   app.setGlobalPrefix('api', { exclude: ['health'] });
   app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
 
-  // Uploaded images are served outside the API prefix, exactly as in
-  // main.ts — a URL returned by POST /uploads/image has to actually
-  // resolve, and that can only be asserted if the mount exists here too.
-  const configService = app.get(ConfigService<AppConfig, true>);
-  app.useStaticAssets(configService.get('uploads.directory', { infer: true }), {
-    prefix: '/uploads',
-    index: false,
-  });
-
   await app.init();
   return app;
 }

@@ -1,5 +1,4 @@
 import { createTestPrismaClient } from './utils/prisma-client';
-import { rm } from 'node:fs/promises';
 import { INestApplication } from '@nestjs/common';
 import { StaffRole } from '@prisma/client';
 import request from 'supertest';
@@ -11,6 +10,7 @@ import {
   seedTenant,
   teardownTenant,
 } from './utils/tenant-fixtures';
+import { removeTestStorageObjects } from './utils/supabase-test-admin';
 import { createTestApp } from './utils/test-app';
 
 // A real 1x1 PNG, so the signature check has something genuine to accept.
@@ -66,9 +66,7 @@ describe('Uploads (e2e)', () => {
   });
 
   afterAll(async () => {
-    for (const fileName of uploadedFiles) {
-      await rm(`./uploads/${fileName}`, { force: true });
-    }
+    await removeTestStorageObjects('images', uploadedFiles);
     await teardownTenant(prisma, tenant);
     await prisma.$disconnect();
     await app.close();
@@ -85,16 +83,16 @@ describe('Uploads (e2e)', () => {
     uploadedFiles.push(body.fileName);
 
     expect(body.fileName).toMatch(/^[0-9a-f-]{36}\.png$/);
-    expect(body.url).toContain(`/uploads/${body.fileName}`);
+    expect(body.url).toContain(
+      `/storage/v1/object/public/images/${body.fileName}`,
+    );
     expect(body.bytes).toBe(PNG_1X1.length);
   });
 
-  it('returns a URL the restaurant DTO accepts — including on localhost', async () => {
+  it('returns a URL the restaurant DTO accepts', async () => {
     const upload = await request(app.getHttpServer())
       .post('/api/v1/uploads/image')
       .set('Authorization', `Bearer ${ownerToken}`)
-      // Supertest talks to an ephemeral port on 127.0.0.1, so this
-      // exercises the no-TLD host case that a plain @IsUrl() rejects.
       .attach('file', PNG_1X1, 'logo.png');
     const { url, fileName } = (upload.body as { data: UploadBody }).data;
     uploadedFiles.push(fileName);
@@ -112,21 +110,19 @@ describe('Uploads (e2e)', () => {
     );
   });
 
-  it('serves the uploaded file back, embeddable cross-origin', async () => {
+  it('serves the uploaded file back from public Storage', async () => {
     const upload = await request(app.getHttpServer())
       .post('/api/v1/uploads/image')
       .set('Authorization', `Bearer ${ownerToken}`)
       .attach('file', PNG_1X1, 'photo.png');
-    const { fileName } = (upload.body as { data: UploadBody }).data;
+    const { url, fileName } = (upload.body as { data: UploadBody }).data;
     uploadedFiles.push(fileName);
 
-    const served = await request(app.getHttpServer()).get(
-      `/uploads/${fileName}`,
-    );
+    const served = await fetch(url);
 
     expect(served.status).toBe(200);
-    expect(served.headers['content-type']).toContain('image/png');
-    expect(Buffer.from(served.body as Buffer).equals(PNG_1X1)).toBe(true);
+    expect(served.headers.get('content-type')).toContain('image/png');
+    expect(Buffer.from(await served.arrayBuffer()).equals(PNG_1X1)).toBe(true);
   });
 
   it('rejects a file that is not really an image', async () => {

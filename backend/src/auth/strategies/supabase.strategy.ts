@@ -19,10 +19,10 @@ import {
  * (`@nestjs/passport`, `passport`, `passport-jwt`) and one layer of
  * indirection between "a request arrived" and "here is who sent it".
  *
- * Deliberately a plain provider rather than a guard: the *same* logic is
- * needed by JwtAuthGuard for REST and by RealtimeGateway for the
- * WebSocket, and the two must not be able to drift. Guard-shaped code
- * cannot be called from a `@SubscribeMessage` handler.
+ * Deliberately a plain provider rather than a guard, so the *same* logic
+ * can be reused anywhere a token must be checked without drifting from
+ * JwtAuthGuard's. Live-update channels no longer need it separately:
+ * their tickets are issued over REST, behind JwtAuthGuard itself.
  *
  * The database is re-read on every request, exactly as before. A token's
  * claims record where a user was when it was signed; a deleted,

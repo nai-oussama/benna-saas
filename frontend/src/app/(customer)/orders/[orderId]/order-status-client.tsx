@@ -12,7 +12,8 @@ import { useAsync } from "@/lib/hooks/use-async";
 import { useT } from "@/lib/i18n/i18n-provider";
 import { useFormatters } from "@/lib/i18n/use-formatters";
 import { DEFAULT_CURRENCY } from "@/lib/format";
-import { createSocket } from "@/lib/socket";
+import { realtimeApi } from "@/lib/api/realtime";
+import { subscribeLiveFeed } from "@/lib/realtime";
 
 export function OrderStatusClient({ orderId }: { orderId: string }) {
   const { restaurant } = useCustomer();
@@ -35,22 +36,14 @@ export function OrderStatusClient({ orderId }: { orderId: string }) {
   });
 
   useEffect(() => {
-    const socket = createSocket();
-    socket.connect();
-
-    socket.on("connect", () => {
-      setIsConnected(true);
-      socket.emit("order:subscribe", { orderId });
+    // On every (re)subscribe, re-fetch current state via REST rather
+    // than trusting any buffered history.
+    return subscribeLiveFeed({
+      getTicket: () => realtimeApi.orderTicket(orderId),
+      events: { "order:updated": () => refetchRef.current() },
+      onSubscribed: () => refetchRef.current(),
+      onStatusChange: setIsConnected,
     });
-    socket.on("disconnect", () => setIsConnected(false));
-    // On reconnect, re-subscribing above also re-fetches current state
-    // via REST rather than trusting any buffered socket history.
-    socket.on("order:subscribed", () => refetchRef.current());
-    socket.on("order:updated", () => refetchRef.current());
-
-    return () => {
-      socket.disconnect();
-    };
   }, [orderId]);
 
   if (errorStatusCode === 401 || errorStatusCode === 404) {

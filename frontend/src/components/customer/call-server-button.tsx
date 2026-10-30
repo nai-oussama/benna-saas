@@ -9,7 +9,8 @@ import { customerServerCallsApi } from "@/lib/api/server-calls";
 import type { ServerCall } from "@/lib/api/types";
 import { useCustomer } from "@/lib/customer/customer-provider";
 import { useT } from "@/lib/i18n/i18n-provider";
-import { createSocket } from "@/lib/socket";
+import { realtimeApi } from "@/lib/api/realtime";
+import { subscribeLiveFeed } from "@/lib/realtime";
 
 /**
  * "Call the server" — the button for everything the app can't do for a
@@ -56,8 +57,8 @@ export function CallServerButton() {
 
   const callId = call?.id ?? null;
 
-  // Stable across renders (setCall is a useState setter), so the socket
-  // effect below depends only on the call id and doesn't tear the
+  // Stable across renders (setCall is a useState setter), so the live
+  // feed effect below depends only on the call id and doesn't tear the
   // connection down every time the call object is replaced.
   const refresh = useCallback(() => {
     customerServerCallsApi
@@ -71,19 +72,12 @@ export function CallServerButton() {
     // already in its final state.
     if (!callId || !isWaiting) return;
 
-    const socket = createSocket();
-    socket.connect();
-
-    socket.on("connect", () => {
-      socket.emit("serverCall:subscribe", { callId });
+    // The event carries only an id, so re-read the call itself for the
+    // name of whoever picked it up.
+    return subscribeLiveFeed({
+      getTicket: () => realtimeApi.serverCallTicket(callId),
+      events: { "serverCall:updated": refresh },
     });
-    // The event carries only ids, so re-read the call itself for the name
-    // of whoever picked it up.
-    socket.on("serverCall:updated", refresh);
-
-    return () => {
-      socket.disconnect();
-    };
   }, [callId, isWaiting, refresh]);
 
   async function handleCall() {

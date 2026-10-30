@@ -196,6 +196,29 @@ export const envValidationSchema = Joi.object({
   // "a reasonable expiry ... covering a typical dining session".
   CUSTOMER_SESSION_TTL_SECONDS: Joi.number().default(14400),
 
+  // Signs the Supabase Realtime topic names handed out by
+  // RealtimeController. Whoever can compute a topic can listen on it, so
+  // this is what keeps one restaurant's live feed private from another —
+  // its own secret, like the two above, so it rotates independently.
+  REALTIME_CHANNEL_SECRET: Joi.string()
+    .min(32)
+    .required()
+    .invalid(
+      Joi.ref('IMPERSONATION_TOKEN_SECRET'),
+      Joi.ref('CUSTOMER_SESSION_SECRET'),
+    )
+    .when('NODE_ENV', {
+      is: Joi.valid(...DEPLOYED_ENVS),
+      then: Joi.string().custom(strongSecret('REALTIME_CHANNEL_SECRET')),
+    })
+    .messages({
+      'any.required':
+        'REALTIME_CHANNEL_SECRET is required (use a long, random value)',
+      'string.min': 'REALTIME_CHANNEL_SECRET must be at least 32 characters',
+      'any.invalid':
+        'REALTIME_CHANNEL_SECRET must differ from the other secrets.',
+    }),
+
   // Transactional email (Resend): the verification link sent on sign-up
   // and the password-reset link. Deliberately all optional — an install
   // with no key still boots and still runs both flows, with MailService
@@ -211,36 +234,11 @@ export const envValidationSchema = Joi.object({
   // deployment, kept separate because CORS_ORIGIN may list several.
   APP_URL: Joi.string().uri().default('http://localhost:3001'),
 
-  // Image uploads (logos, cover photos, menu-item pictures). The
-  // directory is created on first write, so a fresh checkout needs no
-  // setup step. 5 MB is comfortably above a photo straight off a phone
-  // once it's been through any resizing, and well below anything that
-  // would strain an in-memory upload.
-  UPLOAD_DIR: Joi.string().default('./uploads'),
+  // Image uploads (logos, cover photos, menu-item pictures), stored in
+  // Supabase Storage. 5 MB is comfortably above a photo straight off a
+  // phone once it's been through any resizing, and well below anything
+  // that would strain an in-memory upload.
   UPLOAD_MAX_BYTES: Joi.number().default(5242880),
-  // Where uploaded images are publicly reachable.
-  //
-  // Optional in dev, where a URL is echoed back on whichever host the
-  // client used so that a laptop on localhost and a phone on the LAN
-  // both work. Required once deployed, because that fallback reads the
-  // request's `Host` header — a value the client chooses. An upload made
-  // with `Host: evil.example` comes back as
-  // `http://evil.example/uploads/<uuid>.png`, and the dashboard stores
-  // that string in MenuItem.imageUrl or Restaurant.logoUrl, where it is
-  // then served to every customer who opens the menu. Pinning the origin
-  // is what stops a header deciding where a restaurant's own images load
-  // from. See UploadsService.resolveBaseUrl for the matching backstop.
-  PUBLIC_BASE_URL: Joi.string()
-    .uri()
-    .when('NODE_ENV', {
-      is: Joi.valid(...DEPLOYED_ENVS),
-      then: Joi.required().messages({
-        'any.required':
-          'PUBLIC_BASE_URL is required outside development — upload URLs must ' +
-          'not be derived from the client-supplied Host header.',
-      }),
-      otherwise: Joi.optional(),
-    }),
 
   // ---- Billing (the PRO plan) ----
   // Defaults are the plan as sold: one 15-day trial, then 5,000 DZD a
@@ -264,9 +262,6 @@ export const envValidationSchema = Joi.object({
   EDAHABIA_INSTRUCTIONS: Joi.string().allow('').optional(),
   BILLING_SUPPORT_CONTACT: Joi.string().allow('').optional(),
 
-  // Receipts. A separate directory from UPLOAD_DIR on purpose — that one
-  // is served publicly as static files, and a payment receipt must never
-  // be (see configuration.ts).
-  PAYMENT_PROOF_DIR: Joi.string().default('./private-uploads/payment-proofs'),
+  // Receipts go to a private Storage bucket (see PaymentProofsService).
   PAYMENT_PROOF_MAX_BYTES: Joi.number().default(5242880),
 });

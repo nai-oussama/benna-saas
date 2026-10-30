@@ -1,8 +1,10 @@
-import { AddressInfo } from 'node:net';
-import { Server } from 'node:http';
 import { INestApplication } from '@nestjs/common';
 import { StaffRole } from '@prisma/client';
-import { Socket, io } from 'socket.io-client';
+import {
+  createClient,
+  REALTIME_SUBSCRIBE_STATES,
+  RealtimeChannel,
+} from '@supabase/supabase-js';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { CUSTOMER_SESSION_COOKIE_NAME } from '../src/customer-session/customer-session.service';
@@ -28,59 +30,96 @@ function cookiePair(response: request.Response, name: string): string {
   return header.split(';')[0];
 }
 
-function waitForEvent<T>(
-  socket: Socket,
-  event: string,
-  timeoutMs = 5000,
-): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error(`Timed out waiting for "${event}"`));
-    }, timeoutMs);
-
-    socket.once(event, (payload: T) => {
-      clearTimeout(timer);
-      resolve(payload);
-    });
-  });
+interface Ticket {
+  topic: string;
+  expiresAt: string;
 }
 
 /**
- * "Realtime Updates (Scope Clarified)": the Kitchen Dashboard receives
+ * "Realtime Updates (Scope Clarified)": the Kitchen Dashboard hears about
  * new/updated orders for its own restaurant only; a customer's
- * order-status view receives updates for its own order only. This is the
- * one e2e suite that needs the app actually listening on a real TCP
- * port (socket.io-client needs a live server, unlike supertest's
- * in-memory requests) — see createTestApp() + app.listen(0) below.
+ * order-status view hears about its own order only.
  *
- * Requires a reachable Postgres with migrations applied.
+ * End to end through the real Supabase Realtime service: tickets come
+ * from this API, and the listener subscribes exactly as the browser does
+ * — with the public anon key and nothing else.
+ *
+ * Requires a reachable Postgres with migrations applied, and Realtime
+ * enabled on the Supabase project in SUPABASE_URL.
  */
 describe('Realtime (e2e)', () => {
   let app: INestApplication<App>;
-  let baseUrl: string;
   const prisma = createTestPrismaClient();
+  const supabase = createClient(
+    process.env.SUPABASE_URL ?? '',
+    process.env.SUPABASE_ANON_KEY ?? '',
+    { auth: { persistSession: false, autoRefreshToken: false } },
+  );
   let tenant: TenantFixture;
   let managerToken: string;
   let menuItemId: string;
   let qrToken: string;
-  const sockets: Socket[] = [];
+  const channels: RealtimeChannel[] = [];
 
-  function connect(extraHeaders?: Record<string, string>): Socket {
-    const socket = io(baseUrl, {
-      transports: ['websocket'],
-      forceNew: true,
-      extraHeaders,
+  /**
+   * Subscribes to a ticket's topic and resolves with the first payload of
+   * `event` — or rejects after a timeout, so a broadcast that never
+   * arrives fails the test instead of hanging it.
+   */
+  async function listen(
+    topic: string,
+    event: string,
+    timeoutMs = 10000,
+  ): Promise<() => Promise<unknown>> {
+    const received: unknown[] = [];
+    const waiters: ((payload: unknown) => void)[] = [];
+    const channel = supabase
+      .channel(topic)
+      .on('broadcast', { event }, ({ payload }) => {
+        const waiter = waiters.shift();
+        if (waiter) {
+          waiter(payload);
+        } else {
+          received.push(payload);
+        }
+      });
+    channels.push(channel);
+
+    await new Promise<void>((resolve, reject) => {
+      channel.subscribe((status) => {
+        if (status === REALTIME_SUBSCRIBE_STATES.SUBSCRIBED) resolve();
+        if (
+          status === REALTIME_SUBSCRIBE_STATES.CHANNEL_ERROR ||
+          status === REALTIME_SUBSCRIBE_STATES.TIMED_OUT
+        ) {
+          reject(new Error(`Realtime subscribe failed: ${status}`));
+        }
+      });
     });
-    sockets.push(socket);
-    return socket;
+
+    return () =>
+      received.length > 0
+        ? Promise.resolve(received.shift())
+        : new Promise((resolve, reject) => {
+            const timer = setTimeout(
+              () => reject(new Error(`Timed out waiting for "${event}"`)),
+              timeoutMs,
+            );
+            waiters.push((payload) => {
+              clearTimeout(timer);
+              resolve(payload);
+            });
+          });
+  }
+
+  function staffTicket(restaurantId: string) {
+    return request(app.getHttpServer())
+      .post(`/api/v1/restaurants/${restaurantId}/realtime-ticket`)
+      .set('Authorization', `Bearer ${managerToken}`);
   }
 
   beforeAll(async () => {
     app = await createTestApp();
-    await app.listen(0);
-    const httpServer = app.getHttpServer() as unknown as Server;
-    const address = httpServer.address() as AddressInfo;
-    baseUrl = `http://127.0.0.1:${address.port}`;
 
     tenant = await seedTenant(prisma, 'RT', StaffRole.MANAGER);
 
@@ -109,9 +148,9 @@ describe('Realtime (e2e)', () => {
     qrToken = table.qrToken;
   });
 
-  afterEach(() => {
-    for (const socket of sockets.splice(0)) {
-      socket.disconnect();
+  afterEach(async () => {
+    for (const channel of channels.splice(0)) {
+      await supabase.removeChannel(channel);
     }
   });
 
@@ -121,14 +160,11 @@ describe('Realtime (e2e)', () => {
     await app.close();
   });
 
-  it('delivers order:created to a subscribed kitchen room, and order:updated to both the kitchen and the customer order room', async () => {
-    const kitchenSocket = connect();
-    await waitForEvent(kitchenSocket, 'connect');
-    kitchenSocket.emit('kitchen:subscribe', {
-      restaurantId: tenant.restaurant.id,
-      token: managerToken,
-    });
-    await waitForEvent(kitchenSocket, 'kitchen:subscribed');
+  it('delivers order:created to the restaurant feed, and order:updated to both the feed and the customer order', async () => {
+    const kitchen = (await staffTicket(tenant.restaurant.id).expect(200))
+      .body as { data: Ticket };
+    const nextOrderCreated = await listen(kitchen.data.topic, 'order:created');
+    const nextKitchenUpdate = await listen(kitchen.data.topic, 'order:updated');
 
     const scanResponse = await request(app.getHttpServer()).post(
       `/api/v1/qr/${qrToken}/scan`,
@@ -143,31 +179,22 @@ describe('Realtime (e2e)', () => {
       .set('Cookie', sessionCookie)
       .send({ menuItemId });
 
-    const orderCreated = waitForEvent<{ id: string; restaurantId: string }>(
-      kitchenSocket,
-      'order:created',
-    );
     const placeResponse = await request(app.getHttpServer())
       .post('/api/v1/orders')
       .set('Cookie', sessionCookie);
     expect(placeResponse.status).toBe(201);
     const orderId = (placeResponse.body as { data: { id: string } }).data.id;
 
-    const createdEvent = await orderCreated;
-    expect(createdEvent.id).toBe(orderId);
-    expect(createdEvent.restaurantId).toBe(tenant.restaurant.id);
+    expect(await nextOrderCreated()).toEqual({ id: tenant.restaurant.id });
 
-    const customerSocket = connect({ Cookie: sessionCookie });
-    await waitForEvent(customerSocket, 'connect');
-    customerSocket.emit('order:subscribe', { orderId });
-    await waitForEvent(customerSocket, 'order:subscribed');
-
-    const kitchenUpdated = waitForEvent<{ status: string }>(
-      kitchenSocket,
-      'order:updated',
-    );
-    const customerUpdated = waitForEvent<{ status: string }>(
-      customerSocket,
+    const customer = (
+      await request(app.getHttpServer())
+        .post(`/api/v1/realtime/orders/${orderId}/ticket`)
+        .set('Cookie', sessionCookie)
+        .expect(200)
+    ).body as { data: Ticket };
+    const nextCustomerUpdate = await listen(
+      customer.data.topic,
       'order:updated',
     );
 
@@ -180,35 +207,35 @@ describe('Realtime (e2e)', () => {
     expect(statusResponse.status).toBe(200);
 
     const [kitchenEvent, customerEvent] = await Promise.all([
-      kitchenUpdated,
-      customerUpdated,
+      nextKitchenUpdate(),
+      nextCustomerUpdate(),
     ]);
-    expect(kitchenEvent.status).toBe('ACCEPTED');
-    expect(customerEvent.status).toBe('ACCEPTED');
-  }, 20000);
+    expect(kitchenEvent).toEqual({ id: tenant.restaurant.id });
+    expect(customerEvent).toEqual({ id: orderId });
+  }, 40000);
 
-  it('rejects kitchen:subscribe with a valid token for a different restaurant', async () => {
-    const socket = connect();
-    await waitForEvent(socket, 'connect');
-
-    const errorEvent = waitForEvent<{ message: string }>(socket, 'error');
-    socket.emit('kitchen:subscribe', {
-      restaurantId: 'not-this-restaurant',
-      token: managerToken,
-    });
-
-    const error = await errorEvent;
-    expect(typeof error.message).toBe('string');
+  it("refuses a staff ticket for another restaurant's feed", async () => {
+    await staffTicket('00000000-0000-4000-8000-000000000000').expect(404);
   });
 
-  it('rejects order:subscribe with no session cookie', async () => {
-    const socket = connect();
-    await waitForEvent(socket, 'connect');
+  it('refuses a customer ticket without a session cookie', async () => {
+    await request(app.getHttpServer())
+      .post(
+        '/api/v1/realtime/orders/00000000-0000-4000-8000-000000000000/ticket',
+      )
+      .expect(401);
+  });
 
-    const errorEvent = waitForEvent<{ message: string }>(socket, 'error');
-    socket.emit('order:subscribe', { orderId: 'does-not-matter' });
+  it("refuses a customer ticket for an order the session didn't place", async () => {
+    const scanResponse = await request(app.getHttpServer()).post(
+      `/api/v1/qr/${qrToken}/scan`,
+    );
 
-    const error = await errorEvent;
-    expect(typeof error.message).toBe('string');
+    await request(app.getHttpServer())
+      .post(
+        '/api/v1/realtime/orders/00000000-0000-4000-8000-000000000000/ticket',
+      )
+      .set('Cookie', cookiePair(scanResponse, CUSTOMER_SESSION_COOKIE_NAME))
+      .expect(404);
   });
 });

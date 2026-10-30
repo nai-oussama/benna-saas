@@ -11,8 +11,7 @@ import { AppConfig } from './config/configuration';
 async function bootstrap(): Promise<void> {
   const logger = new Logger('Bootstrap');
 
-  // Typed as the Express app so uploaded images can be served as static
-  // assets (see useStaticAssets below).
+  // Typed as the Express app for `app.set('trust proxy', ...)` below.
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
     // Buffer logs until our own logger takes over (avoids losing early
     // startup logs, which matters when debugging boot failures).
@@ -24,9 +23,6 @@ async function bootstrap(): Promise<void> {
   const apiPrefix = configService.get('apiPrefix', { infer: true });
   const corsOrigin = configService.get('cors.origin', { infer: true });
   const env = configService.get('env', { infer: true });
-  const uploadDirectory = configService.get('uploads.directory', {
-    infer: true,
-  });
 
   // What to believe about X-Forwarded-For. Off unless TRUST_PROXY says
   // otherwise, and it must say otherwise in any deployment with a load
@@ -96,21 +92,6 @@ async function bootstrap(): Promise<void> {
   app.enableVersioning({
     type: VersioningType.URI,
     defaultVersion: '1',
-  });
-
-  // Uploaded images, served straight from disk at /uploads/<file>.
-  // Deliberately outside the versioned API prefix: these are static
-  // assets whose URLs are stored in the database (Restaurant.logoUrl,
-  // MenuItem.imageUrl), and a stored URL must not break the day the API
-  // moves to /v2. Filenames are server-generated UUIDs, so nothing here
-  // is guessable or traversable.
-  app.useStaticAssets(uploadDirectory, {
-    prefix: '/uploads',
-    index: false,
-    // A year: the filename changes whenever the file does, so a cached
-    // copy can never be stale.
-    maxAge: '1y',
-    immutable: true,
   });
 
   // Graceful shutdown: let Nest run onModuleDestroy hooks (closes the

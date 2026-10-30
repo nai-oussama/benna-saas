@@ -6,7 +6,7 @@ import {
 import { Prisma, ServerCallStatus } from '@prisma/client';
 import { PrismaService } from '../database';
 import type { CustomerSessionPayload } from '../customer-session/customer-session.service';
-import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { RealtimePublisher } from '../realtime/realtime.publisher';
 import { SafeUser } from '../users/safe-user';
 
 // Prisma's "unique constraint failed" — here it can only be the
@@ -69,7 +69,7 @@ function toView(call: ServerCallRow): ServerCallView {
 export class ServerCallsService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly realtimeGateway: RealtimeGateway,
+    private readonly realtimePublisher: RealtimePublisher,
   ) {}
 
   /**
@@ -131,7 +131,7 @@ export class ServerCallsService {
         });
 
         const view = toView(created);
-        this.realtimeGateway.emitServerCallCreated(view);
+        this.realtimePublisher.emitServerCallCreated(view);
 
         return view;
       } catch (error) {
@@ -239,7 +239,7 @@ export class ServerCallsService {
       );
     }
 
-    this.realtimeGateway.emitServerCallUpdated(view);
+    this.realtimePublisher.emitServerCallUpdated(view);
 
     return view;
   }

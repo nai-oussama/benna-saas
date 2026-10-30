@@ -15,7 +15,7 @@ import {
   TableStatus,
 } from '@prisma/client';
 import { PrismaService } from '../database';
-import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { RealtimePublisher } from '../realtime/realtime.publisher';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { SafeUser } from '../users/safe-user';
 import { STAFF_ROLE_LABELS } from '../users/staff-roles';
@@ -116,7 +116,7 @@ function mergeRequestedItems(
 export class OrdersService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly realtimeGateway: RealtimeGateway,
+    private readonly realtimePublisher: RealtimePublisher,
     private readonly subscriptions: SubscriptionsService,
   ) {}
 
@@ -204,7 +204,7 @@ export class OrdersService {
       return created;
     });
 
-    this.realtimeGateway.emitOrderCreated(order);
+    this.realtimePublisher.emitOrderCreated(order);
 
     return order;
   }
@@ -306,7 +306,7 @@ export class OrdersService {
     // Same event as a dine-in order: it lands in the kitchen queue and on
     // the orders board without either of them needing to know how it got
     // there. No table occupancy to sync — there's no table.
-    this.realtimeGateway.emitOrderCreated(order);
+    this.realtimePublisher.emitOrderCreated(order);
 
     return order;
   }
@@ -504,7 +504,7 @@ export class OrdersService {
       return result;
     });
 
-    this.realtimeGateway.emitOrderUpdated(updated);
+    this.realtimePublisher.emitOrderUpdated(updated);
 
     return updated;
   }

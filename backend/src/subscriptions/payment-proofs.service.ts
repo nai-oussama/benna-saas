@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { basename, join } from 'node:path';
+import { basename } from 'node:path';
 import {
   BadRequestException,
   Injectable,
@@ -8,9 +7,13 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AppConfig } from '../config/configuration';
+import {
+  PAYMENT_PROOFS_BUCKET,
+  StorageService,
+} from '../storage/storage.service';
 import { detectImageSignature } from '../uploads/image-signature';
 
-/** A receipt on disk, as recorded on the Payment row. */
+/** A stored receipt, as recorded on the Payment row. */
 export interface StoredProof {
   fileName: string;
   mimeType: string;
@@ -31,15 +34,14 @@ export interface IncomingFile {
  * Where payment receipts live, and the only way back out of it.
  *
  * Deliberately *not* UploadsService, despite doing a similar-looking
- * job. Menu photos are public by design and are written into a directory
- * main.ts mounts as static assets: anyone who knows the URL can fetch
- * one, which is exactly right for a picture of a pizza and exactly wrong
- * for a screenshot of somebody's bank app showing their card and their
- * balance.
+ * job. Menu photos are public by design and go to a public Storage
+ * bucket: anyone who knows the URL can fetch one, which is exactly right
+ * for a picture of a pizza and exactly wrong for a screenshot of
+ * somebody's bank app showing their card and their balance.
  *
  * So the differences are the point:
  *
- *   - a separate directory, mounted by nothing;
+ *   - a separate, private bucket, readable only with the service-role key;
  *   - no URL is ever produced or stored — the Payment row keeps a bare
  *     filename, and the file is streamed back only through the
  *     authorized endpoint that checks who is asking (see
@@ -53,13 +55,12 @@ export interface IncomingFile {
  */
 @Injectable()
 export class PaymentProofsService {
-  private readonly directory: string;
   private readonly maxBytes: number;
 
-  constructor(configService: ConfigService<AppConfig, true>) {
-    this.directory = configService.get('billing.proofDirectory', {
-      infer: true,
-    });
+  constructor(
+    configService: ConfigService<AppConfig, true>,
+    private readonly storage: StorageService,
+  ) {
     this.maxBytes = configService.get('billing.proofMaxBytes', { infer: true });
   }
 
@@ -90,8 +91,12 @@ export class PaymentProofsService {
 
     const fileName = `${randomUUID()}.${signature.extension}`;
 
-    await mkdir(this.directory, { recursive: true });
-    await writeFile(join(this.directory, fileName), file.buffer);
+    await this.storage.put(
+      PAYMENT_PROOFS_BUCKET,
+      fileName,
+      file.buffer,
+      signature.mimeType,
+    );
 
     return {
       fileName,
@@ -103,27 +108,27 @@ export class PaymentProofsService {
   /**
    * Reads a stored receipt back for an authorized caller.
    *
-   * `basename()` is applied to the stored name before it is joined to
-   * the directory. That name comes from our own `randomUUID()` and can't
+   * `basename()` is applied to the stored name before it is used as an
+   * object path. That name comes from our own `randomUUID()` and can't
    * contain a path today — the guard is there so that a future path
    * which lets any part of a filename come from a request can't turn
-   * this into a directory traversal, which is the classic way a private
-   * file store starts serving /etc/passwd.
+   * this into a directory traversal into another object.
    */
   async read(fileName: string, mimeType: string): Promise<ProofContents> {
     const safeName = basename(fileName);
 
-    try {
-      const buffer = await readFile(join(this.directory, safeName));
-      return { buffer, mimeType };
-    } catch {
-      // The database says this payment has a receipt and the disk
-      // disagrees — a restored backup, a wiped volume. Nothing the
-      // caller can do about it, and nothing about our filesystem worth
+    const buffer = await this.storage.get(PAYMENT_PROOFS_BUCKET, safeName);
+
+    if (!buffer) {
+      // The database says this payment has a receipt and Storage
+      // disagrees — a restored backup, a deleted object. Nothing the
+      // caller can do about it, and nothing about our storage worth
       // telling them.
       throw new NotFoundException(
         'This payment receipt is no longer available.',
       );
     }
+
+    return { buffer, mimeType };
   }
 }

@@ -17,7 +17,8 @@ import type { Order, OrderStatus } from "@/lib/api/types";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useStaffRestaurantId } from "@/lib/auth/use-staff-restaurant";
 import { useAsync } from "@/lib/hooks/use-async";
-import { createSocket } from "@/lib/socket";
+import { realtimeApi } from "@/lib/api/realtime";
+import { subscribeLiveFeed } from "@/lib/realtime";
 
 const COLUMNS: { status: OrderStatus; label: string; nextStatus?: OrderStatus; actionLabel?: string }[] = [
   { status: "PENDING", label: "Pending", nextStatus: "ACCEPTED", actionLabel: "Accept" },
@@ -62,51 +63,34 @@ export default function KitchenDashboardPage() {
   useEffect(() => {
     if (!token) return;
 
-    const socket = createSocket();
-    socket.connect();
-
-    // Read fresh at emit time, never closed over.
-    //
-    // This is the one place a stale token genuinely breaks something.
-    // The gateway authorizes a subscribe *once* and then streams
-    // indefinitely, so presenting an expired token here does not produce
-    // an error the user would notice — it produces a board that connects,
-    // looks healthy, and silently never updates.
-    //
-    // It used to be safe to capture `token` in this closure because a
-    // staff token lasted twelve hours. A Supabase access token lasts one,
-    // and is replaced in the background, so the value captured when this
-    // effect ran is routinely not the value that is valid when the socket
-    // reconnects hours later.
-    async function subscribe() {
+    // Read fresh on every renewal, never closed over: a Supabase access
+    // token lasts an hour and is replaced in the background, so the value
+    // captured when this effect ran is routinely stale by the time the
+    // feed renews its ticket hours later.
+    async function getTicket() {
       const fresh = await getAccessToken();
 
       if (!fresh) {
-        return;
+        throw new Error("Your session has expired. Please sign in again.");
       }
 
-      socket.emit("kitchen:subscribe", { restaurantId, token: fresh });
+      return realtimeApi.staffTicket(restaurantId, fresh);
     }
 
-    socket.on("connect", () => {
-      setIsConnected(true);
-      void subscribe();
-    });
-    socket.on("disconnect", () => setIsConnected(false));
     // Re-fetches current state via REST on (re)subscribe rather than
-    // relying on any buffered socket history — matters most after a
-    // reconnect, where events fired while disconnected would otherwise
-    // be silently missed.
-    socket.on("kitchen:subscribed", () => refetchRef.current());
-    socket.on("order:created", () => refetchRef.current());
-    socket.on("order:updated", () => refetchRef.current());
-    socket.on("error", (payload: { message: string }) => {
-      toast.error(payload.message);
+    // relying on any buffered history — matters most after a reconnect,
+    // where events fired while disconnected would otherwise be missed.
+    return subscribeLiveFeed({
+      getTicket,
+      events: {
+        "order:created": () => refetchRef.current(),
+        "order:updated": () => refetchRef.current(),
+      },
+      onSubscribed: () => refetchRef.current(),
+      onStatusChange: setIsConnected,
+      onError: (err) =>
+        toast.error(err instanceof Error ? err.message : "Live updates are unavailable"),
     });
-
-    return () => {
-      socket.disconnect();
-    };
   }, [restaurantId, token, getAccessToken]);
 
   async function handleAdvance(order: Order, nextStatus: OrderStatus) {

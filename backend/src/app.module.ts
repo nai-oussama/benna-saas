@@ -24,6 +24,7 @@ import { QrModule } from './qr/qr.module';
 import { RestaurantsModule } from './restaurants/restaurants.module';
 import { ReviewsModule } from './reviews/reviews.module';
 import { ServerCallsModule } from './server-calls/server-calls.module';
+import { StorageModule } from './storage/storage.module';
 import { SubscriptionsModule } from './subscriptions/subscriptions.module';
 import { TablesModule } from './tables/tables.module';
 import { UploadsModule } from './uploads/uploads.module';
@@ -53,6 +54,7 @@ import { UsersModule } from './users/users.module';
       }),
     }),
     PrismaModule,
+    StorageModule,
     HealthModule,
     UsersModule,
     AuthModule,

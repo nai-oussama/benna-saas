@@ -9,7 +9,10 @@
 FROM node:22-alpine AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci
+# --ignore-scripts: package.json's postinstall runs `prisma generate`, and
+# the schema isn't in this stage yet, so it would fail the build. The
+# build stage below generates the client explicitly once prisma/ is there.
+RUN npm ci --ignore-scripts
 
 # ---------------------------------------------------------------------------
 # Stage 2: build
@@ -32,7 +35,10 @@ RUN npm run build
 FROM node:22-alpine AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-RUN npm ci --omit=dev
+# --ignore-scripts for the same postinstall reason as above, and here the
+# Prisma CLI (a devDependency) isn't even installed. The generated client
+# is copied in from the build stage instead.
+RUN npm ci --omit=dev --ignore-scripts
 
 # ---------------------------------------------------------------------------
 # Stage 4: runtime
@@ -53,6 +59,12 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/node_modules/.prisma ./node_modules/.prisma
 COPY --from=build /app/prisma ./prisma
 COPY package.json ./
+
+# Upload targets (UPLOAD_DIR, PAYMENT_PROOF_DIR defaults) must be writable
+# by the non-root user; /app itself is root-owned, so the API could not
+# create them at runtime. Mount volumes here to keep files across deploys.
+RUN mkdir -p uploads private-uploads/payment-proofs \
+  && chown -R nestjs:nodejs uploads private-uploads
 
 USER nestjs
 

@@ -13,6 +13,10 @@ export default defineConfig({
     seed: 'ts-node prisma/seed.ts',
   },
   datasource: {
-    url: process.env.DATABASE_URL,
+    // Migrations need a session-level connection. In serverless
+    // deployments DATABASE_URL is Supabase's transaction pooler (port
+    // 6543), which the API wants and `migrate` does not, so DIRECT_URL —
+    // the session pooler or direct connection — takes precedence here.
+    url: process.env.DIRECT_URL ?? process.env.DATABASE_URL,
   },
 });

@@ -12,8 +12,8 @@ import {
  * identity claims, and nothing derived from them.
  *
  * Note what is *absent*: no role, no restaurantId. Both are read from
- * the database on every request instead (see SupabaseAuthStrategy and
- * RealtimeGateway.isLiveStaffSession), because a claim records where the
+ * the database on every request instead (see SupabaseAuthStrategy),
+ * because a claim records where the
  * user was when the token was signed, not where they are now. A staff
  * member moved between restaurants, demoted, or deleted must lose access
  * immediately rather than whenever their token happens to expire.

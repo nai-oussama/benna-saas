@@ -36,8 +36,8 @@ import { SupabaseModule } from './supabase/supabase.module';
   exports: [
     AuthService,
     // Both exported for consumers outside this module that must apply
-    // exactly the same token check: JwtAuthGuard (registered globally in
-    // AppModule) and RealtimeGateway.
+    // exactly the same token check, such as JwtAuthGuard (registered
+    // globally in AppModule).
     StaffTokenVerifier,
     SupabaseAuthStrategy,
   ],

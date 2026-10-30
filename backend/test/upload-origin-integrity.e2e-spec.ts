@@ -3,6 +3,7 @@ import { StaffRole } from '@prisma/client';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { createTestPrismaClient } from './utils/prisma-client';
+import { removeTestStorageObjects } from './utils/supabase-test-admin';
 import { createTestApp } from './utils/test-app';
 import { data } from './utils/response';
 import {
@@ -28,19 +29,14 @@ const PNG = Buffer.from(
  * where a restaurant's own images load from, permanently.
  */
 describe('Upload URL origin integrity (e2e)', () => {
-  const CONFIGURED_ORIGIN = 'https://cdn.real-restaurant.test';
+  const STORAGE_PREFIX = `${(process.env.SUPABASE_URL ?? '').replace(/\/+$/, '')}/storage/v1/object/public/images/`;
   let app: INestApplication<App>;
   const prisma = createTestPrismaClient();
   let tenant: TenantFixture;
   let token: string;
-  let previousBaseUrl: string | undefined;
+  const uploadedFiles: string[] = [];
 
   beforeAll(async () => {
-    previousBaseUrl = process.env.PUBLIC_BASE_URL;
-    // What a deployed install must set — env.validation now requires it
-    // outside development for exactly this reason.
-    process.env.PUBLIC_BASE_URL = CONFIGURED_ORIGIN;
-
     app = await createTestApp({ throttling: false });
     tenant = await seedTenant(prisma, `origin-${Date.now()}`, StaffRole.OWNER);
 
@@ -55,12 +51,7 @@ describe('Upload URL origin integrity (e2e)', () => {
     await teardownTenant(prisma, tenant);
     await app.close();
     await prisma.$disconnect();
-
-    if (previousBaseUrl === undefined) {
-      delete process.env.PUBLIC_BASE_URL;
-    } else {
-      process.env.PUBLIC_BASE_URL = previousBaseUrl;
-    }
+    await removeTestStorageObjects('images', uploadedFiles);
   });
 
   function upload(host?: string) {
@@ -77,17 +68,19 @@ describe('Upload URL origin integrity (e2e)', () => {
 
   it('does not let a spoofed Host decide where the image is served from', async () => {
     const response = await upload('evil.example').expect(201);
-    const { url } = data<{ url: string }>(response);
+    const { url, fileName } = data<{ url: string; fileName: string }>(response);
+    uploadedFiles.push(fileName);
 
     expect(url).not.toContain('evil.example');
-    expect(url.startsWith(`${CONFIGURED_ORIGIN}/uploads/`)).toBe(true);
+    expect(url.startsWith(STORAGE_PREFIX)).toBe(true);
   });
 
-  it('returns the configured origin for an ordinary upload too', async () => {
+  it('returns the Storage origin for an ordinary upload too', async () => {
     const response = await upload().expect(201);
-    const { url } = data<{ url: string }>(response);
+    const { url, fileName } = data<{ url: string; fileName: string }>(response);
+    uploadedFiles.push(fileName);
 
-    expect(url.startsWith(`${CONFIGURED_ORIGIN}/uploads/`)).toBe(true);
+    expect(url.startsWith(STORAGE_PREFIX)).toBe(true);
   });
 
   it('still refuses a file whose bytes are not really an image', async () => {

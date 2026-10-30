@@ -1,10 +1,10 @@
-import { randomUUID } from 'node:crypto';
-import { readFile, rm, writeFile, mkdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AppConfig } from '../config/configuration';
+import {
+  PAYMENT_PROOFS_BUCKET,
+  StorageService,
+} from '../storage/storage.service';
 import { PaymentProofsService } from './payment-proofs.service';
 
 const PNG_HEADER = Buffer.from([
@@ -23,41 +23,48 @@ function fileOf(buffer: Buffer) {
 }
 
 describe('PaymentProofsService', () => {
-  let directory: string;
+  /** In-memory Storage, keyed by `bucket/path`. */
+  let objects: Map<string, Buffer>;
   let service: PaymentProofsService;
 
   function buildService(maxBytes = 1024 * 1024) {
     const values: Record<string, unknown> = {
-      'billing.proofDirectory': directory,
       'billing.proofMaxBytes': maxBytes,
     };
+    const storage = {
+      put: (bucket: string, path: string, body: Buffer) => {
+        objects.set(`${bucket}/${path}`, body);
+        return Promise.resolve();
+      },
+      get: (bucket: string, path: string) =>
+        Promise.resolve(objects.get(`${bucket}/${path}`) ?? null),
+    } as unknown as StorageService;
 
-    return new PaymentProofsService({
-      get: (key: string) => values[key],
-    } as unknown as ConfigService<AppConfig, true>);
+    return new PaymentProofsService(
+      {
+        get: (key: string) => values[key],
+      } as unknown as ConfigService<AppConfig, true>,
+      storage,
+    );
   }
 
   beforeEach(() => {
-    directory = join(tmpdir(), `payment-proofs-spec-${randomUUID()}`);
+    objects = new Map();
     service = buildService();
   });
 
-  afterEach(async () => {
-    await rm(directory, { recursive: true, force: true });
-  });
-
-  it('writes the receipt to the private directory and returns a bare filename', async () => {
+  it('writes the receipt to the private bucket and returns a bare filename', async () => {
     const stored = await service.store(fileOf(pngOf()));
 
     // A storage reference, not a URL: nothing about this can be pasted
     // into a browser, which is the point of keeping receipts out of the
-    // public /uploads mount.
+    // public images bucket.
     expect(stored.fileName).toMatch(/^[0-9a-f-]{36}\.png$/);
     expect(stored.fileName).not.toContain('http');
     expect(stored.mimeType).toBe('image/png');
 
-    const written = await readFile(join(directory, stored.fileName));
-    expect(written.equals(pngOf())).toBe(true);
+    const written = objects.get(`${PAYMENT_PROOFS_BUCKET}/${stored.fileName}`);
+    expect(written?.equals(pngOf())).toBe(true);
   });
 
   it('names the file itself, so two receipts never collide', async () => {
@@ -99,23 +106,19 @@ describe('PaymentProofsService', () => {
     expect(contents.buffer.equals(pngOf())).toBe(true);
   });
 
-  it('cannot be walked out of its own directory', async () => {
+  it('cannot be walked out of its own bucket path', async () => {
     // The stored name is always a UUID we generated, so this is a
-    // backstop rather than a live hole — but a private file store that
-    // can be talked into serving ../ is the classic way one stops being
+    // backstop rather than a live hole — but a private store that can be
+    // talked into following ../ is the classic way one stops being
     // private.
-    const outside = join(tmpdir(), `outside-${randomUUID()}.png`);
-    await writeFile(outside, pngOf());
-    await mkdir(directory, { recursive: true });
+    objects.set('outside.png', pngOf());
 
     await expect(
-      service.read(`../${outside.split('/').pop() ?? ''}`, 'image/png'),
+      service.read(`../${PAYMENT_PROOFS_BUCKET}/../outside.png`, 'image/png'),
     ).rejects.toThrow(NotFoundException);
-
-    await rm(outside, { force: true });
   });
 
-  it('reports a receipt missing from disk as not found, without leaking the path', async () => {
+  it('reports a receipt missing from storage as not found, without leaking the path', async () => {
     await expect(
       service.read('does-not-exist.png', 'image/png'),
     ).rejects.toThrow(NotFoundException);

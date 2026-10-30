@@ -1,7 +1,6 @@
 import {
   Controller,
   Post,
-  Req,
   UploadedFile,
   UseInterceptors,
 } from '@nestjs/common';
@@ -10,7 +9,6 @@ import { FileInterceptor } from '@nestjs/platform-express';
 import { Throttle } from '@nestjs/throttler';
 import { StaffRole } from '@prisma/client';
 import { memoryStorage } from 'multer';
-import type { Request } from 'express';
 import { Roles } from '../common/decorators/roles.decorator';
 import { AppConfig } from '../config/configuration';
 import { UploadedImage, UploadsService } from './uploads.service';
@@ -62,20 +60,7 @@ export class UploadsController {
   )
   upload(
     @UploadedFile() file: Express.Multer.File | undefined,
-    @Req() request: Request,
   ): Promise<UploadedImage> {
-    return this.uploadsService.store(file, requestOrigin(request));
+    return this.uploadsService.store(file);
   }
-}
-
-/**
- * The origin the client actually used, so an upload made from a phone on
- * the LAN comes back as a LAN URL and one made from the dev machine
- * comes back as localhost. Both have to work at once — see CORS_ORIGIN's
- * comment about the same dual-access setup. Set PUBLIC_BASE_URL to pin
- * this to a fixed value in production, where the reverse proxy's host is
- * the only correct answer.
- */
-function requestOrigin(request: Request): string {
-  return `${request.protocol}://${request.get('host') ?? 'localhost'}`;
 }

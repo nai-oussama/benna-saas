@@ -1,7 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { Prisma, ServerCallStatus, StaffRole } from '@prisma/client';
 import { PrismaService } from '../database';
-import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { RealtimePublisher } from '../realtime/realtime.publisher';
 import { SafeUser } from '../users/safe-user';
 import { ServerCallsService } from './server-calls.service';
 
@@ -82,7 +82,7 @@ function buildService(
 ) {
   return new ServerCallsService(
     prisma as unknown as PrismaService,
-    gateway as unknown as RealtimeGateway,
+    gateway as unknown as RealtimePublisher,
   );
 }
 

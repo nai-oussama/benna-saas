@@ -1,14 +1,16 @@
 import { Module } from '@nestjs/common';
-import { AuthModule } from '../auth/auth.module';
 import { CustomerSessionModule } from '../customer-session/customer-session.module';
-import { RealtimeGateway } from './realtime.gateway';
+import {
+  CustomerRealtimeController,
+  StaffRealtimeController,
+} from './realtime.controller';
+import { RealtimePublisher } from './realtime.publisher';
 
-// Imports AuthModule for StaffTokenVerifier — the gateway authorizes a
-// staff subscribe with exactly the same check the REST path uses, rather
-// than its own copy of it.
+// CustomerSessionModule for CustomerSessionGuard on the customer tickets.
 @Module({
-  imports: [AuthModule, CustomerSessionModule],
-  providers: [RealtimeGateway],
-  exports: [RealtimeGateway],
+  imports: [CustomerSessionModule],
+  controllers: [StaffRealtimeController, CustomerRealtimeController],
+  providers: [RealtimePublisher],
+  exports: [RealtimePublisher],
 })
 export class RealtimeModule {}

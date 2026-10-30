@@ -13,7 +13,7 @@ import {
   TableStatus,
 } from '@prisma/client';
 import { PrismaService } from '../database';
-import { RealtimeGateway } from '../realtime/realtime.gateway';
+import { RealtimePublisher } from '../realtime/realtime.publisher';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { SafeUser } from '../users/safe-user';
 import { OrdersService } from './orders.service';
@@ -174,7 +174,7 @@ describe('OrdersService', () => {
       const gateway = buildGatewayMock();
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        gateway as unknown as RealtimeGateway,
+        gateway as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -194,7 +194,7 @@ describe('OrdersService', () => {
       const gateway = buildGatewayMock();
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        gateway as unknown as RealtimeGateway,
+        gateway as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -216,7 +216,7 @@ describe('OrdersService', () => {
       const gateway = buildGatewayMock();
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        gateway as unknown as RealtimeGateway,
+        gateway as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -278,7 +278,7 @@ describe('OrdersService', () => {
       const gateway = buildGatewayMock();
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        gateway as unknown as RealtimeGateway,
+        gateway as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
       return { service, gateway };
@@ -457,7 +457,7 @@ describe('OrdersService', () => {
       prisma.order.findMany.mockResolvedValue([]);
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -475,7 +475,7 @@ describe('OrdersService', () => {
       prisma.order.findMany.mockResolvedValue([]);
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -497,7 +497,7 @@ describe('OrdersService', () => {
     prisma.order.findMany.mockResolvedValue([]);
     const service = new OrdersService(
       prisma as unknown as PrismaService,
-      buildGatewayMock() as unknown as RealtimeGateway,
+      buildGatewayMock() as unknown as RealtimePublisher,
       buildSubscriptionsMock() as unknown as SubscriptionsService,
     );
 
@@ -526,7 +526,7 @@ describe('OrdersService', () => {
       prisma.order.findFirst.mockResolvedValue(null);
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -542,7 +542,7 @@ describe('OrdersService', () => {
       prisma.order.findFirst.mockResolvedValue(null);
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -560,7 +560,7 @@ describe('OrdersService', () => {
       );
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -582,7 +582,7 @@ describe('OrdersService', () => {
       );
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -603,7 +603,7 @@ describe('OrdersService', () => {
       );
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -630,7 +630,7 @@ describe('OrdersService', () => {
       const gateway = buildGatewayMock();
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        gateway as unknown as RealtimeGateway,
+        gateway as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -656,7 +656,7 @@ describe('OrdersService', () => {
       prisma.__tx.order.count.mockResolvedValue(0);
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -684,7 +684,7 @@ describe('OrdersService', () => {
       prisma.__tx.order.count.mockResolvedValue(1);
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -732,7 +732,7 @@ describe('OrdersService', () => {
       const gateway = buildGatewayMock();
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        gateway as unknown as RealtimeGateway,
+        gateway as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -765,7 +765,7 @@ describe('OrdersService', () => {
         });
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -793,7 +793,7 @@ describe('OrdersService', () => {
       });
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -814,7 +814,7 @@ describe('OrdersService', () => {
       );
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 
@@ -834,7 +834,7 @@ describe('OrdersService', () => {
       prisma.order.findFirst.mockResolvedValue(null);
       const service = new OrdersService(
         prisma as unknown as PrismaService,
-        buildGatewayMock() as unknown as RealtimeGateway,
+        buildGatewayMock() as unknown as RealtimePublisher,
         buildSubscriptionsMock() as unknown as SubscriptionsService,
       );
 

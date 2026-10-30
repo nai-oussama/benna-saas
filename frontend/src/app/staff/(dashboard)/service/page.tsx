@@ -22,7 +22,8 @@ import { RoleGate } from "@/lib/auth/require-auth";
 import { useStaffRestaurantId } from "@/lib/auth/use-staff-restaurant";
 import { useAsync } from "@/lib/hooks/use-async";
 import { formatRelativeTime } from "@/lib/format";
-import { createSocket } from "@/lib/socket";
+import { realtimeApi } from "@/lib/api/realtime";
+import { subscribeLiveFeed } from "@/lib/realtime";
 
 // The floor's two jobs, and nothing else: tables asking for a person, and
 // food waiting to be carried out or settled up. Deliberately not the
@@ -123,61 +124,45 @@ function ServiceBoard() {
   useEffect(() => {
     if (!token) return;
 
-    const socket = createSocket();
-    socket.connect();
-
     function refetchAll() {
       refetchCallsRef.current();
       refetchOrdersRef.current();
     }
 
-    // Read fresh at emit time, never closed over.
-    //
-    // This is the one place a stale token genuinely breaks something.
-    // The gateway authorizes a subscribe *once* and then streams
-    // indefinitely, so presenting an expired token here does not produce
-    // an error the user would notice — it produces a board that connects,
-    // looks healthy, and silently never updates.
-    //
-    // It used to be safe to capture `token` in this closure because a
-    // staff token lasted twelve hours. A Supabase access token lasts one,
-    // and is replaced in the background, so the value captured when this
-    // effect ran is routinely not the value that is valid when the socket
-    // reconnects hours later.
-    async function subscribe() {
+    // Read fresh on every renewal, never closed over: a Supabase access
+    // token lasts an hour and is replaced in the background, so the value
+    // captured when this effect ran is routinely stale by the time the
+    // feed renews its ticket hours later.
+    async function getTicket() {
       const fresh = await getAccessToken();
 
       if (!fresh) {
-        return;
+        throw new Error("Your session has expired. Please sign in again.");
       }
 
-      socket.emit("kitchen:subscribe", { restaurantId, token: fresh });
+      return realtimeApi.staffTicket(restaurantId, fresh);
     }
 
-    socket.on("connect", () => {
-      setIsConnected(true);
-      // The per-restaurant staff room carries both order and table-call
-      // events, so one subscribe covers this whole board.
-      void subscribe();
+    // The per-restaurant staff feed carries both order and table-call
+    // events, so one subscription covers this whole board. Re-read over
+    // REST on (re)subscribe rather than trusting buffered history — after
+    // a reconnect, anything that happened meanwhile would otherwise be
+    // missed.
+    return subscribeLiveFeed({
+      getTicket,
+      events: {
+        "order:created": () => refetchOrdersRef.current(),
+        "order:updated": () => refetchOrdersRef.current(),
+        "serverCall:created": () => refetchCallsRef.current(),
+        // Fires when *any* server claims a call — that's what drops it off
+        // everybody else's board without them touching anything.
+        "serverCall:updated": () => refetchCallsRef.current(),
+      },
+      onSubscribed: refetchAll,
+      onStatusChange: setIsConnected,
+      onError: (err) =>
+        toast.error(err instanceof Error ? err.message : "Live updates are unavailable"),
     });
-    socket.on("disconnect", () => setIsConnected(false));
-    // Re-read over REST on (re)subscribe rather than trusting buffered
-    // socket history — after a reconnect, anything that happened while
-    // disconnected would otherwise be missed.
-    socket.on("kitchen:subscribed", refetchAll);
-    socket.on("order:created", () => refetchOrdersRef.current());
-    socket.on("order:updated", () => refetchOrdersRef.current());
-    socket.on("serverCall:created", () => refetchCallsRef.current());
-    // Fires when *any* server claims a call — that's what drops it off
-    // everybody else's board without them touching anything.
-    socket.on("serverCall:updated", () => refetchCallsRef.current());
-    socket.on("error", (payload: { message: string }) => {
-      toast.error(payload.message);
-    });
-
-    return () => {
-      socket.disconnect();
-    };
   }, [restaurantId, token, getAccessToken]);
 
   async function handleAcknowledge(call: ServerCall) {

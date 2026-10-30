@@ -1,4 +1,3 @@
-import { rm } from 'node:fs/promises';
 import { INestApplication } from '@nestjs/common';
 import { PaymentStatus, StaffRole, SubscriptionStatus } from '@prisma/client';
 import request from 'supertest';
@@ -13,6 +12,7 @@ import {
   seedTenant,
   teardownTenant,
 } from './utils/tenant-fixtures';
+import { removeTestStorageObjects } from './utils/supabase-test-admin';
 import { createTestApp } from './utils/test-app';
 
 // A real 1x1 PNG, so the receipt passes the same byte-signature check a
@@ -21,9 +21,6 @@ const PNG_1X1 = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
   'base64',
 );
-
-const PROOF_DIR =
-  process.env.PAYMENT_PROOF_DIR ?? './private-uploads/payment-proofs';
 
 interface PaymentBody {
   id: string;
@@ -163,9 +160,7 @@ describe('Subscription payments (e2e)', () => {
   });
 
   afterAll(async () => {
-    for (const fileName of storedProofs) {
-      await rm(`${PROOF_DIR}/${fileName}`, { force: true });
-    }
+    await removeTestStorageObjects('payment-proofs', storedProofs);
     await prisma.user.delete({ where: { id: admin.id } });
     await teardownTenant(prisma, tenant);
     await teardownTenant(prisma, otherTenant);
@@ -554,7 +549,7 @@ describe('Subscription payments (e2e)', () => {
       }
     });
 
-    it('is not reachable without a token, and not from the public uploads mount', async () => {
+    it('is not reachable without a token, and not from public Storage', async () => {
       const submitted = data<PaymentBody>(await submitReceipt(ownerToken));
       const stored = await prisma.payment.findUnique({
         where: { id: submitted.id },
@@ -565,11 +560,12 @@ describe('Subscription payments (e2e)', () => {
         .get(`/api/v1/subscriptions/payments/${submitted.id}/proof`)
         .expect(401);
 
-      // The file lives outside the statically-served directory entirely,
-      // so even its exact name gets nothing.
-      await request(app.getHttpServer())
-        .get(`/uploads/${stored?.proofFileName}`)
-        .expect(404);
+      // The bucket is private, so even the exact object name gets nothing
+      // through the public URL scheme.
+      const publicAttempt = await fetch(
+        `${process.env.SUPABASE_URL}/storage/v1/object/public/payment-proofs/${stored?.proofFileName}`,
+      );
+      expect(publicAttempt.ok).toBe(false);
     });
   });
 });
