@@ -5,9 +5,9 @@ PostgreSQL.
 
 > **Status**: All four MVP phases complete — staff auth, Restaurant/Table
 > CRUD, QR scan → customer session, Category/Menu CRUD, customer
-> menu-browsing + cart, Orders + Kitchen Dashboard + Socket.IO realtime
-> updates, and now the Manager Dashboard + Reviews. Payments/Subscriptions
-> (Phase 5) are not implemented yet — see [Project Status](#project-status)
+> menu-browsing + cart, Orders + Kitchen Dashboard + Supabase Realtime
+> updates, the Manager Dashboard + Reviews, and Phase 5 billing (trial,
+> PRO plan, manual EDahabia payments) — see [Project Status](#project-status)
 > below.
 
 ---
@@ -180,12 +180,6 @@ src/
 │   │                            accounts in their restaurant — mail a reset
 │   │                            link, set a password, "sign in as"
 │   └── auth.module.ts
-├── mail/                     Transactional email over Resend
-│   ├── mail.service.ts       Never throws; logs the message (link included)
-│   │                          when RESEND_API_KEY is unset
-│   ├── templates/action-email.ts  The one shape sent: explanation + button,
-│   │                               as HTML and plain text, values escaped
-│   └── mail.module.ts
 ├── users/                    Staff accounts: auth lookups + employee mgmt
 │   ├── dto/create-staff-user.dto.ts  Role allow-list: MANAGER/KITCHEN_STAFF
 │   ├── users.controller.ts   /restaurants/:restaurantId/staff[/...]
@@ -245,11 +239,12 @@ src/
 │   └── orders.service.ts       createFromCart, allowed-transitions map +
 │                               Kitchen Staff target-status restriction,
 │                               table-occupancy resync, realtime emits
-├── realtime/                   Socket.IO gateway (Kitchen Dashboard +
-│   │                            customer order-status push)
-│   ├── realtime.gateway.ts     kitchen:subscribe (staff JWT), order:subscribe
-│   │                           (customer session cookie), emitOrderCreated/
-│   │                           emitOrderUpdated for OrdersService to call
+├── realtime/                   Supabase Realtime: signed channel tickets
+│   │                            + broadcast publisher
+│   ├── realtime.controller.ts  Ticket endpoints (staff tenant check,
+│   │                           customer order/call ownership)
+│   ├── realtime-topics.ts      HMAC-signed, epoch-scoped channel names
+│   ├── realtime.publisher.ts   Broadcast via Supabase's REST endpoint
 │   └── realtime.module.ts
 ├── reviews/                    Reviews, nested under the order they're for
 │   ├── dto/create-review.dto.ts
@@ -321,9 +316,9 @@ test/
 ├── orders.e2e-spec.ts            Full order lifecycle: place -> kitchen
 │                                 queue -> role-gated status transitions ->
 │                                 customer status view -> table freed
-├── realtime.e2e-spec.ts          Live Socket.IO test (real listening port
-│                                 + socket.io-client): kitchen/order room
-│                                 delivery and subscribe-time auth rejection
+├── realtime.e2e-spec.ts          Ticket issuance: tenant isolation,
+│                                 customer ownership, and the broadcasts
+│                                 each order/call write publishes
 ├── reviews.e2e-spec.ts           Reject-before-Paid, session ownership,
 │                                 duplicate rejection, staff listing
 ├── analytics.e2e-spec.ts         Role restriction (Kitchen Staff forbidden),
@@ -357,9 +352,8 @@ test/
     │                             captures the connection string eagerly
     ├── prisma-client.ts          createTestPrismaClient(): the one place
     │                             the driver adapter is constructed
-    ├── mailbox.ts                TestMailbox — always swapped in for
-    │                             MailService, and the only way to observe
-    │                             a token (the DB stores only its digest)
+    ├── reset-mail-spy.ts         Stubs Supabase's password-reset send so
+    │                             a suite can count it without mailing
     ├── response.ts               Typed readers for supertest bodies
     ├── test-app.ts               Shared e2e bootstrap (mirrors main.ts)
     └── tenant-fixtures.ts        Two-tenant seed/teardown, real login
@@ -476,75 +470,36 @@ Model" in `PROJECT_REQUIREMENTS.md`.
 
 ### Email verification & password reset
 
-Both flows are single-use, expiring links mailed by `MailModule` (Resend
-— see "Transactional Email" below). The raw token exists only in the
-email; `auth_tokens` stores nothing but its SHA-256 digest, so a database
-dump yields nothing presentable back to the API.
+Both are Supabase Auth's links: Supabase mints the token, mails it from
+the SMTP server configured in its dashboard, redeems it, and redirects the
+browser back to the frontend (`APP_URL`). This API holds no mail
+credential and stores no token.
 
 | Endpoint | Auth | Notes |
 |---|---|---|
-| `POST /api/v1/auth/verify-email` | Public | `{ token }` → the updated `SafeUser`. Redeems the sign-up email's link. Public because the browser that opens the email frequently isn't the one holding a session. Throttled 10/min. |
-| `POST /api/v1/auth/resend-verification` | Public | `{ email }` → **always** `202`, whether the address has no account, has an unverified one, or is already verified. Public by necessity: an unverified account has no session to authenticate with, which is the state it's trying to escape. Carries forgot-password's defences for the same reasons — throttled 3/hour. |
-| `POST /api/v1/auth/forgot-password` | Public | `{ email }` → **always** `202`, whether or not the address has an account. Never `404`: the status code is part of the non-disclosure. Throttled 3/hour — it makes us send mail to an address the caller picked. |
-| `POST /api/v1/auth/reset-password` | Public | `{ token, password }` → `{ accessToken, user }`. Signs the account straight in; someone who just proved they hold the mailbox shouldn't retype the password they set two seconds ago. Also marks the address verified — clicking an emailed link is the same proof verification asks for. Throttled 10/min. |
+| `POST /api/v1/auth/register` | Public | Always `202 { email, verificationRequired }`. A new address gets Supabase's confirmation mail; an unconfirmed duplicate gets it again; a **confirmed** duplicate gets Supabase's password-reset mail instead — so every branch mails something and delivery is never the tell. Throttled 5/hour. |
+| `POST /api/v1/auth/resend-verification` | Public | `{ email }` → **always** `202`. Public by necessity: an unverified account has no session to authenticate with. Throttled 3/hour. |
+| `POST /api/v1/auth/forgot-password` | Public | `{ email }` → **always** `202`, whether or not the address has an account. Throttled 3/hour. |
+| `POST /api/v1/auth/reset-password` | Recovery session | `{ password }` → `{ accessToken, user }`. Supabase's recovery link lands the browser with a session; that session is the proof of mailbox control. Also marks the address verified, and signs the account straight in. |
 
-- Verification links last **24 hours**, reset links **1 hour** and one
-  use. Issuing a new link of either type retires the account's
-  outstanding ones, so a stale email can't outlive the reissue.
-- An unverified address blocks **everything**. Verification is a hard
-  gate on self-service sign-up, enforced in two independent places:
-  `AuthService.login` mints no JWT for an unverified account (403,
-  `error: "EmailNotVerified"`), and the global `EmailVerifiedGuard`
-  refuses any token that reaches a protected route anyway. Only
-  `GET /auth/me` opts out, via `@AllowUnverified()`, so a stuck client
-  can read back *why* it's stuck.
+- Mailing a confirmed account a reset link on a duplicate signup grants
+  nothing: it lands in the holder's own inbox, and it is exactly what the
+  public forgot-password route would send to that address anyway.
+- An unverified address blocks **everything**. `AuthService.login`
+  refuses an unconfirmed account (403, `error: "EmailNotVerified"`), and
+  the global `EmailVerifiedGuard` refuses any token that reaches a
+  protected route anyway. Only `GET /auth/me` opts out, via
+  `@AllowUnverified()`, so a stuck client can read back *why* it's stuck.
 - **Staff accounts created by an Owner are verified on creation** and
-  skip the gate entirely. The gate exists to stop a stranger conjuring a
-  tenant out of an address they don't own; an authenticated Owner
-  vouching for an employee is not that. It also avoids stranding the
-  single Manager / Kitchen Staff logins, which are frequently pointed at
-  a shared or placeholder mailbox and whose password the Owner sets by
-  hand — no email is ever sent to them, so a gate would leave them dead
-  on arrival.
-- Deliverability is the standing risk this design accepts. An operator
-  with no `RESEND_API_KEY` or an unverified sending domain will lock new
-  restaurants out on their first day — which is why the no-key fallback
-  logs the link verbatim (see "Transactional Email") and why
-  resend-verification is public and cheap to reach.
-- Changing a password stamps `User.passwordChangedAt`, and
-  `JwtStrategy.validate` refuses any token issued before it. Without
-  that, a reset would evict nobody: whoever was signed in with the old
-  password — usually the exact person the reset is aimed at — would carry
-  on for the remaining 12 hours of their token.
-
----
-
-## Transactional Email
-
-`MailModule` wraps [Resend](https://resend.com). Two rules govern it:
-
-- **Sending never throws.** Every method resolves to a `boolean`. Signing
-  up must not fail because a provider had a bad minute, and
-  forgot-password must answer identically for a known and an unknown
-  address — which only holds if a send failure is silent too.
-- **No API key is a supported configuration.** Without `RESEND_API_KEY`,
-  every message is logged instead — link included — so verification and
-  password reset are fully testable in local dev with no Resend account,
-  and a revoked production key degrades to "links must be read out of the
-  logs" rather than to a broken signup form.
-
-```
-RESEND_API_KEY=       # unset in dev; messages are logged with their links
-MAIL_FROM=Benna <onboarding@resend.dev>   # domain must be verified in Resend
-APP_URL=http://localhost:3001             # the FRONTEND origin — links open a page
-```
-
-Messages share one renderer (`templates/action-email.ts`): a short
-explanation and a single button, sent as both `text/html` and
-`text/plain`, with the button URL repeated as copyable text. Every
-interpolated value (a staff member's name) is HTML-escaped — the platform
-sends these in its own voice, so a name containing markup must not become
-markup.
+  skip the gate entirely — an authenticated Owner vouching for an
+  employee is not a stranger claiming an address, and those logins are
+  often pointed at a shared mailbox nobody reads.
+- Deliverability is the standing risk. Supabase's built-in sender only
+  reaches members of the Supabase team, a few messages an hour; until a
+  custom SMTP server is set (Dashboard > Authentication > Emails > SMTP
+  Settings), new restaurants cannot confirm their address.
+- Changing a password moves the account's session cutoff, so every token
+  issued before it stops working (see `session-cutoff.ts`).
 
 ---
 
@@ -931,44 +886,36 @@ it as much as Manager/Owner.
 
 ## Realtime Updates
 
-Socket.IO (`src/realtime/realtime.gateway.ts`), matching
-`PROJECT_REQUIREMENTS.md`'s "Realtime Updates (Scope Clarified)" exactly:
-the Kitchen Dashboard subscribes to a room scoped to its `restaurantId`;
-the customer order-status view subscribes to a room scoped to its own
-`orderId`. Manager Dashboard (Phase 4) is polling-only — no socket work
-for it.
+Supabase Realtime broadcast (`src/realtime/`). The API runs as a serverless
+function and can't hold sockets open, so Supabase holds the browser
+connections and the API only publishes, through Realtime's stateless
+broadcast endpoint (`RealtimePublisher`, fire-and-forget under
+`waitUntil`). Scope matches `PROJECT_REQUIREMENTS.md`'s "Realtime Updates
+(Scope Clarified)": a staff feed per restaurant (Kitchen Dashboard and the
+Service board) and a customer feed per order or table call. Manager
+Dashboard is polling-only.
 
-A single gateway serves both actor types, authenticated **per
-subscribe-event** rather than at connection time (Socket.IO's handshake
-doesn't tell us up front which kind of client is connecting):
+Browsers join channels with the public anon key, so **the channel name is
+the credential**. Names are `<kind>:<id>:<hmac>` signed with
+`REALTIME_CHANNEL_SECRET` over the kind, id and a 15-minute epoch
+(`realtime-topics.ts`), and they are handed out only after the normal
+authorization checks:
 
-| Event (client → server) | Auth | Effect |
+| Endpoint | Auth | Ticket for |
 |---|---|---|
-| `kitchen:subscribe` `{ restaurantId, token }` | `token` is a staff JWT, verified against `JWT_SECRET` and checked to actually belong to `restaurantId` | Joins room `kitchen:{restaurantId}`; emits `kitchen:subscribed` back, or `error` (a token for the wrong restaurant is rejected identically to an invalid one). |
-| `order:subscribe` `{ orderId }` | Reads the `customer_session` cookie off the socket handshake headers, verifies it, then confirms the order actually belongs to that session | Joins room `order:{orderId}`; emits `order:subscribed` or `error` (an order that isn't this session's own is rejected the same as a nonexistent one — mirrors `OrdersService.findOneForSession`). |
+| `POST /restaurants/:restaurantId/realtime-ticket` | Staff session + tenant check | `kitchen:{restaurantId}` |
+| `POST /realtime/orders/:orderId/ticket` | Customer session that owns the order | `order:{orderId}` |
+| `POST /realtime/server-calls/:callId/ticket` | Customer session that owns the call | `serverCall:{callId}` |
 
-Server-emitted events: `order:created` (to the kitchen room only) and
-`order:updated` (to **both** the kitchen room and the specific order
-room) — both carry the full order object, the same shape the REST
-endpoints return.
+Each ticket carries `expiresAt` (end of its epoch); clients fetch a new one
+then, which repeats the authorization every 15 minutes — a dismissed
+employee or revoked session goes quiet within two epochs. Broadcasts go to
+the current and previous epoch's name so nothing is lost at rollover.
 
-Notes on the implementation:
-- The staff JWT is verified directly with `jsonwebtoken` (not a full
-  `JwtStrategy`/DB round trip) — sufficient for a read-only feed
-  subscription; mutating actions still go through the full REST auth path.
-- `cors: { origin: true, credentials: true }` on the gateway reflects
-  whatever origin connects rather than checking `CORS_ORIGIN` — real
-  authorization happens per subscribe-event as above, not at the
-  transport/CORS layer, so a permissive handshake is fine here.
-- No Redis (or other) adapter for horizontal scaling — a single-instance
-  in-memory Socket.IO server is the MVP default; multi-instance
-  deployment is a post-MVP hardening item, same spirit as deferring
-  Postgres RLS.
-- Per "On reconnect, the client re-subscribes and re-fetches current
-  state via REST rather than relying on any buffered socket history" —
-  there is no server-side event replay/buffering; a reconnecting client
-  is expected to re-emit its `subscribe` event and call the
-  corresponding `GET` endpoint for current state.
+Events: `order:created`, `order:updated`, `serverCall:created`,
+`serverCall:updated`. The payload is only `{ id }` — clients treat every
+event as "re-fetch over REST", so a leaked channel name reveals timing, not
+order contents, and a lost signal costs one refresh.
 
 ---
 
@@ -1053,9 +1000,8 @@ scope every query by `customerSessionId` instead of `restaurantId`, and
 own `restaurantId` before allowing it into that cart — see
 `test/customer-menu-cart.e2e-spec.ts`, `test/orders.e2e-spec.ts`, and
 `test/reviews.e2e-spec.ts`'s cross-restaurant and cross-session isolation
-tests. The realtime gateway carries the same rule into its
-`order:subscribe` handler (a session may only subscribe to its own
-order) — see `test/realtime.e2e-spec.ts`.
+tests. Realtime tickets carry the same rule: a session is only issued a channel
+for its own order or table call — see `test/realtime.e2e-spec.ts`.
 
 ---
 
@@ -1085,7 +1031,7 @@ plan. So far:
       snapshotting, allowed-transitions map, Kitchen Staff role restriction,
       table-occupancy resync
 - ✅ Kitchen Dashboard (`GET .../orders/kitchen`)
-- ✅ Realtime Updates (`src/realtime/`) — Socket.IO kitchen + order rooms
+- ✅ Realtime Updates (`src/realtime/`) — Supabase Realtime kitchen + order channels
       — **Phase 3 complete**
 - ✅ Reviews (`src/reviews/`) — one per order, requires `Paid` status,
       session-scoped ownership
@@ -1093,22 +1039,15 @@ plan. So far:
       revenue, orders count, average order value, best/worst sellers,
       all Decimal-safe and DB-side aggregated — **Phase 4 complete, all
       four MVP phases done**
-- ✅ Transactional email (`src/mail/`, Resend) — mandatory email
-      verification at sign-up (a new account is locked out until the link
-      is clicked), forgot/reset password, and an Owner's access to their
-      own staff accounts: mail a reset link, set a password, "sign in as"
-- ⬜ Phase 5: Payments, Subscription, Deployment
+- ✅ Email via Supabase Auth — mandatory verification at sign-up (a new
+      account is locked out until the link is clicked), forgot/reset
+      password, and an Owner's access to their own staff accounts: mail a
+      reset link, set a password, "sign in as"
+- ✅ Phase 5 (`src/subscriptions/`) — one PRO plan, a 15-day trial per
+      business, manual EDahabia payments confirmed by a platform admin;
+      deployed on Vercel + Supabase (see the root README)
 
 See `PROJECT_REQUIREMENTS.md` for the full phased roadmap.
-
-**Known gap carried forward**: `THROTTLE_TTL_MS`/`THROTTLE_LIMIT` have
-been sitting in config since Phase 0 but nothing wires them up yet — the
-"Minimum Security Baseline for MVP" calls for rate limiting on public,
-unauthenticated customer-facing endpoints, and `/qr/:qrToken/scan` is now
-the first one that exists. Worth doing as its own focused pass (adding
-`@nestjs/throttler` as a global guard) rather than bundled into a feature
-slice, but it shouldn't be deferred much longer now that there's a real
-public endpoint to protect.
 
 ---
 
