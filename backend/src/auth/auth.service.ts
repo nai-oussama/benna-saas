@@ -9,7 +9,6 @@ import { ConfigService } from '@nestjs/config';
 import { AppConfig } from '../config/configuration';
 import { EmailNotVerifiedException } from '../common/exceptions/email-not-verified.exception';
 import { logSafe } from '../common/utils/log-safe';
-import { MailService } from '../mail/mail.service';
 import { AuthenticatedUser, SafeUser, toSafeUser } from '../users/safe-user';
 import {
   EmailAlreadyRegisteredError,
@@ -76,12 +75,11 @@ export class AuthService {
     private readonly supabase: SupabaseAdminService,
     private readonly provisioning: AccountProvisioningService,
     private readonly impersonationTokens: ImpersonationTokenService,
-    private readonly mailService: MailService,
     configService: ConfigService<AppConfig, true>,
   ) {
     // The *frontend's* origin. Every link Supabase mails is a page a
     // person opens in a browser, not an API route.
-    this.appUrl = configService.get('mail.appUrl', { infer: true });
+    this.appUrl = configService.get('appUrl', { infer: true });
   }
 
   /**
@@ -257,11 +255,14 @@ export class AuthService {
    * tell for anybody who can watch delivery. Which email depends on the
    * account, and the caller never learns which was sent.
    *
-   * A confirmed account gets a warning: either they forgot they had
-   * signed up, or somebody else is probing their address, and both are
-   * worth knowing. Anything still unconfirmed that reclaimEmail declined
-   * to replace gets another link, because for them re-sending really is
-   * the helpful answer.
+   * A confirmed account gets Supabase's password-reset email: either
+   * they forgot they had signed up — and so, most likely, the password —
+   * or somebody else is probing their address. That link is exactly
+   * what forgot-password would mail to the same address for the same
+   * stranger, so this grants nothing new, and it keeps every message on
+   * Supabase's sender. Anything still unconfirmed that reclaimEmail
+   * declined to replace gets another confirmation link, because for them
+   * re-sending really is the helpful answer.
    */
   private async notifyExistingAccount(email: string): Promise<void> {
     const user = await this.usersService.findByEmail(email);
@@ -277,10 +278,10 @@ export class AuthService {
       return;
     }
 
-    await this.mailService.sendAccountExistsNotice({
-      email: user.email,
-      name: user.name,
-    });
+    await this.supabase.sendPasswordResetEmail(
+      user.email,
+      this.resetRedirectUrl,
+    );
   }
 
   /**

@@ -2,7 +2,6 @@ import { INestApplication } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import { TestMailbox } from './utils/mailbox';
 import { errorMessage, session } from './utils/response';
 import { createTestPrismaClient } from './utils/prisma-client';
 import { confirmTestAuthUser } from './utils/supabase-test-admin';
@@ -28,7 +27,6 @@ import { uniqueTestPhone } from './utils/tenant-fixtures';
 describe('Password reset (e2e)', () => {
   let app: INestApplication<App>;
   const prisma = createTestPrismaClient();
-  const mailbox = new TestMailbox();
 
   // Budgets on this app instance's in-memory throttle store:
   //   /auth/forgot-password  3/hour  <- the tight one, counted below
@@ -79,7 +77,7 @@ describe('Password reset (e2e)', () => {
   }
 
   beforeAll(async () => {
-    app = await createTestApp({ mailbox });
+    app = await createTestApp();
 
     await request(app.getHttpServer())
       .post('/api/v1/auth/register')
@@ -95,7 +93,6 @@ describe('Password reset (e2e)', () => {
     // Registration mails a verification link but hands back no session —
     // verification is mandatory, and the link itself is Supabase's to
     // send, so there is nothing here to intercept.
-    mailbox.reset();
 
     const owner = await prisma.user.findUniqueOrThrow({ where: { email } });
     userId = owner.id;

@@ -2,7 +2,6 @@ import { INestApplication } from '@nestjs/common';
 import { StaffRole } from '@prisma/client';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import { TestMailbox } from './utils/mailbox';
 import { data, errorMessage, session } from './utils/response';
 import { createTestPrismaClient } from './utils/prisma-client';
 import { createTestApp } from './utils/test-app';
@@ -35,7 +34,6 @@ import {
 describe('Staff credentials (e2e)', () => {
   let app: INestApplication<App>;
   const prisma = createTestPrismaClient();
-  const mailbox = new TestMailbox();
 
   let tenantA: TenantFixture;
   let tenantB: TenantFixture;
@@ -70,7 +68,7 @@ describe('Staff credentials (e2e)', () => {
   }
 
   beforeAll(async () => {
-    app = await createTestApp({ mailbox });
+    app = await createTestApp();
 
     tenantA = await seedTenant(prisma, 'CredA', StaffRole.OWNER);
     tenantB = await seedTenant(prisma, 'CredB', StaffRole.OWNER);
@@ -96,8 +94,6 @@ describe('Staff credentials (e2e)', () => {
     ownerTokenA = await login(tenantA.user.email, TENANT_FIXTURE_PASSWORD);
     managerTokenA = await login(managerA.email, TENANT_FIXTURE_PASSWORD);
     kitchenTokenA = await login(kitchenA.email, TENANT_FIXTURE_PASSWORD);
-
-    mailbox.reset();
   });
 
   afterAll(async () => {
@@ -148,8 +144,8 @@ describe('Staff credentials (e2e)', () => {
     });
 
     // "reports a delivery failure honestly" is gone with the same
-    // change. It worked by making the local mailbox fail, but this send
-    // no longer goes through MailService at all — the failure it
+    // change. It worked by making a local test mailbox fail, but this
+    // send goes straight to Supabase — the failure it
     // simulated is now Supabase's to report, and forcing one would mean
     // breaking the test project's mail configuration mid-run.
 

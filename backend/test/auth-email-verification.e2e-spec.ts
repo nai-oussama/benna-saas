@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { EMAIL_NOT_VERIFIED_CODE } from '../src/common/exceptions/email-not-verified.exception';
-import { TestMailbox } from './utils/mailbox';
 import { data, errorMessage, session } from './utils/response';
 import { createTestPrismaClient } from './utils/prisma-client';
 import { confirmTestAuthUser } from './utils/supabase-test-admin';
@@ -41,7 +40,6 @@ import { createTestApp } from './utils/test-app';
 describe('Email verification (e2e)', () => {
   let app: INestApplication<App>;
   const prisma = createTestPrismaClient();
-  const mailbox = new TestMailbox();
 
   // POST /auth/register is throttled to 5/hour per IP,
   // POST /auth/resend-verification to 3/hour, and POST /auth/login to
@@ -77,7 +75,7 @@ describe('Email verification (e2e)', () => {
    * asserted directly in "rate limiting" below.
    */
   async function resend(address: string): Promise<request.Response> {
-    const throwaway = await createTestApp({ mailbox });
+    const throwaway = await createTestApp();
     try {
       return await request(throwaway.getHttpServer())
         .post('/api/v1/auth/resend-verification')
@@ -88,7 +86,7 @@ describe('Email verification (e2e)', () => {
   }
 
   beforeAll(async () => {
-    app = await createTestApp({ mailbox });
+    app = await createTestApp();
     established = await seedTenant(
       prisma,
       'verify-established',
@@ -232,7 +230,7 @@ describe('Email verification (e2e)', () => {
     });
 
     it('rejects a malformed address before it reaches a lookup', async () => {
-      const throwaway = await createTestApp({ mailbox });
+      const throwaway = await createTestApp();
       try {
         await request(throwaway.getHttpServer())
           .post('/api/v1/auth/resend-verification')
@@ -252,7 +250,7 @@ describe('Email verification (e2e)', () => {
       // it — so it carries forgot-password's budget rather than a laxer
       // one. Without this the uniform 202 above would be an unlimited
       // oracle, and the endpoint a mail-bombing service.
-      const throttled = await createTestApp({ mailbox });
+      const throttled = await createTestApp();
       const statuses: number[] = [];
 
       try {

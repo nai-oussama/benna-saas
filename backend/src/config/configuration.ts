@@ -86,19 +86,9 @@ export interface AppConfig {
   realtime: {
     channelSecret: string;
   };
-  mail: {
-    /** Resend API key. Undefined is a supported state, not a
-     * misconfiguration: without it MailService logs each message (link
-     * included) instead of sending, which is what makes the verification
-     * and password-reset flows testable in local dev with no account. */
-    resendApiKey: string | undefined;
-    /** RFC 5322 From header, e.g. `Benna <no-reply@example.com>`. The
-     * domain must be one verified in the Resend dashboard. */
-    from: string;
-    /** Public base URL of the *frontend*, not this API — every link in
-     * an email points at a page the user opens in a browser. */
-    appUrl: string;
-  };
+  /** Public base URL of the *frontend*, not this API — every link
+   * Supabase mails redirects to a page the user opens in a browser. */
+  appUrl: string;
   uploads: {
     maxBytes: number;
   };
@@ -236,13 +226,7 @@ export default (): AppConfig => ({
   realtime: {
     channelSecret: process.env.REALTIME_CHANNEL_SECRET ?? '',
   },
-  mail: {
-    // Empty string treated as absent, so commenting the value out and
-    // blanking it behave the same way.
-    resendApiKey: process.env.RESEND_API_KEY || undefined,
-    from: process.env.MAIL_FROM ?? 'Benna <onboarding@resend.dev>',
-    appUrl: process.env.APP_URL ?? 'http://localhost:3001',
-  },
+  appUrl: process.env.APP_URL ?? 'http://localhost:3001',
   uploads: {
     maxBytes: parseInt(process.env.UPLOAD_MAX_BYTES ?? '5242880', 10),
   },

@@ -5,7 +5,7 @@ import { SubscriptionStatus } from '@prisma/client';
 import { createTestPrismaClient } from './utils/prisma-client';
 import { confirmTestAuthUser } from './utils/supabase-test-admin';
 import { createTestApp } from './utils/test-app';
-import { TestMailbox } from './utils/mailbox';
+import { stubResetMail } from './utils/reset-mail-spy';
 import { clearTrialClaims, uniqueTestPhone } from './utils/tenant-fixtures';
 
 /**
@@ -22,18 +22,18 @@ import { clearTrialClaims, uniqueTestPhone } from './utils/tenant-fixtures';
  */
 describe('Registration cannot be squatted (e2e)', () => {
   let app: INestApplication<App>;
-  let mailbox: TestMailbox;
+  let resetMail: jest.SpyInstance;
   const prisma = createTestPrismaClient();
   const usedPhones: string[] = [];
 
   const PASSWORD = 'Sup3r-Secret-Test-Password!';
 
   beforeAll(async () => {
-    mailbox = new TestMailbox();
     // Throttling off: registration is 5/hour per IP and this suite needs
     // more than that. The budget itself is asserted in
     // auth-registration.e2e-spec.
-    app = await createTestApp({ mailbox, throttling: false });
+    app = await createTestApp({ throttling: false });
+    resetMail = stubResetMail(app);
   });
 
   afterAll(async () => {
@@ -91,7 +91,7 @@ describe('Registration cannot be squatted (e2e)', () => {
     });
     expect(attackerAccount.emailVerifiedAt).toBeNull();
 
-    mailbox.reset();
+    resetMail.mockClear();
 
     // 2. The real owner registers the same address.
     await register(signup(email, 'Genuine Kitchen')).expect(202);
@@ -154,20 +154,22 @@ describe('Registration cannot be squatted (e2e)', () => {
       select: { id: true },
     });
 
-    mailbox.reset();
+    resetMail.mockClear();
     await register(signup(email, 'Attacker Kitchen')).expect(202);
 
     // Untouched, and the attacker gets no verification link — only a
-    // notice to the address's real holder.
+    // password-reset mail to the address's real holder.
     const after = await prisma.user.findUniqueOrThrow({
       where: { email },
       select: { id: true },
     });
     expect(after.id).toBe(original.id);
-    // The attacker gets nothing; the address's real holder gets the
-    // warning. (That a *fresh* link is not mailed instead is Supabase's
-    // send, not observable here — the branch is pinned by the notice.)
-    expect(mailbox.of('account-exists')).toHaveLength(1);
+    // The attacker gets nothing; the address's real holder gets a reset
+    // link they alone can open. (That a fresh confirmation link is not
+    // mailed instead is not observable here — the branch is pinned by
+    // which Supabase send was made.)
+    expect(resetMail).toHaveBeenCalledTimes(1);
+    expect(resetMail).toHaveBeenCalledWith(email, expect.any(String));
   });
 
   it('answers identically whether the address is new, squatted, or verified', async () => {

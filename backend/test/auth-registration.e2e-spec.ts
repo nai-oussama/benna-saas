@@ -2,7 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import { TestMailbox } from './utils/mailbox';
+import { stubResetMail } from './utils/reset-mail-spy';
 import { data } from './utils/response';
 import { createTestPrismaClient } from './utils/prisma-client';
 import { createTestApp } from './utils/test-app';
@@ -81,16 +81,16 @@ describe('Registration (e2e)', () => {
 
   describe('email enumeration', () => {
     let app: INestApplication<App>;
-    const mailbox = new TestMailbox();
+    let resetMail: jest.SpyInstance;
 
-    // A fresh app — and therefore a fresh throttle store and an empty
-    // mailbox — per test. Registration is budgeted at 5/hour per IP and
+    // A fresh app — and therefore a fresh throttle store and a fresh
+    // reset-mail stub — per test. Registration is budgeted at 5/hour per IP and
     // these tests spend two apiece; sharing one instance would have the
     // later tests measuring the rate limiter instead of the property
     // they name. The limit itself is asserted in "rate limiting" below.
     beforeEach(async () => {
-      app = await createTestApp({ mailbox });
-      mailbox.reset();
+      app = await createTestApp();
+      resetMail = stubResetMail(app);
     });
 
     afterEach(async () => {
@@ -154,12 +154,10 @@ describe('Registration (e2e)', () => {
       expect(await prisma.restaurant.count()).toBe(restaurantsAfterFirst);
     });
 
-    // The old "sends exactly one mail on both paths" test is gone.
-    // Delivery uniformity is now split across two senders and cannot be
-    // counted from in here: a fresh signup's confirmation link is mailed
-    // by Supabase, and only the account-exists notice still comes from
-    // MailService — so counting the mailbox would compare 0 with 0.
-    // Response uniformity, which is what an enumerating stranger
+    // Every path mails something, all of it through Supabase: a
+    // confirmation link for a new or unconfirmed address, a password
+    // reset for a confirmed one. Only the reset is stubbed and counted
+    // here. Response uniformity, which is what an enumerating stranger
     // actually reads, is asserted directly above; the two branch
     // behaviours are pinned by the two tests below.
 
@@ -178,12 +176,12 @@ describe('Registration (e2e)', () => {
       //
       // The link itself is Supabase's to send and cannot be counted from
       // here. What this asserts is the branch: an unconfirmed duplicate
-      // must NOT get the "you already have an account" warning, because
-      // for them re-sending really is the helpful answer.
-      expect(mailbox.of('account-exists')).toHaveLength(0);
+      // must NOT get a password reset, because for them re-sending the
+      // confirmation really is the helpful answer.
+      expect(resetMail).not.toHaveBeenCalled();
     });
 
-    it('warns a confirmed account, with no credential in the message', async () => {
+    it('mails a confirmed account a password reset, as forgot-password would', async () => {
       const confirmed = uniqueEmail('already-confirmed');
 
       await request(app.getHttpServer())
@@ -193,21 +191,20 @@ describe('Registration (e2e)', () => {
         where: { email: confirmed },
         data: { emailVerifiedAt: new Date() },
       });
-      mailbox.reset();
+      resetMail.mockClear();
 
       await request(app.getHttpServer())
         .post('/api/v1/auth/register')
         .send(signup(confirmed));
 
-      // The confirmed branch is the one that still sends from here, and
-      // the message carries no credential at all — an unauthenticated
-      // stranger must not be able to cause a live link to land in
-      // somebody else's inbox just by typing their address into a signup
-      // form. It points at forgot-password instead (see
-      // MailService.sendAccountExistsNotice, whose unit spec asserts the
-      // body).
-      const notice = mailbox.last('account-exists');
-      expect(notice.to).toBe(confirmed);
+      // The link lands in the address holder's own inbox, so the
+      // stranger who typed it gains nothing — the same message the public
+      // forgot-password route sends that address on request.
+      expect(resetMail).toHaveBeenCalledTimes(1);
+      expect(resetMail).toHaveBeenCalledWith(
+        confirmed,
+        expect.stringMatching(/\/staff\/reset-password$/),
+      );
     });
   });
 

@@ -11,18 +11,8 @@ import cookieParser from 'cookie-parser';
 import { App } from 'supertest/types';
 import { AppModule } from '../../src/app.module';
 import { AppConfig } from '../../src/config/configuration';
-import { MailService } from '../../src/mail/mail.service';
-import { TestMailbox } from './mailbox';
 
 export interface CreateTestAppOptions {
-  /**
-   * Pass one to inspect what the app tried to send. Omit it and a
-   * throwaway is used instead — MailService is *always* replaced, so no
-   * suite depends on a Resend key or litters the output with
-   * "[no RESEND_API_KEY]" warnings just for registering a user.
-   */
-  mailbox?: TestMailbox;
-
   /**
    * Set false to disable rate limiting for this app.
    *
@@ -47,17 +37,13 @@ export interface CreateTestAppOptions {
  * e2e tests exercise the same routing/validation behavior real clients
  * hit — without the process-level concerns (helmet, compression, actually
  * listening on a port) that don't matter for supertest.
- *
- * Email is the one thing deliberately *not* real: see TestMailbox.
  */
 export async function createTestApp(
   options: CreateTestAppOptions = {},
 ): Promise<INestApplication<App>> {
   const builder = Test.createTestingModule({
     imports: [AppModule],
-  })
-    .overrideProvider(MailService)
-    .useValue(options.mailbox ?? new TestMailbox());
+  });
 
   if (options.throttling === false) {
     // The storage, not the guard: ThrottlerGuard is registered as

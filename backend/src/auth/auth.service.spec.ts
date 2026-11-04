@@ -8,7 +8,6 @@ import { ConfigService } from '@nestjs/config';
 import { StaffRole, User } from '@prisma/client';
 import { EmailNotVerifiedException } from '../common/exceptions/email-not-verified.exception';
 import { AppConfig } from '../config/configuration';
-import { MailService } from '../mail/mail.service';
 import { AuthenticatedUser, SafeUser, toSafeUser } from '../users/safe-user';
 import {
   EmailAlreadyRegisteredError,
@@ -115,10 +114,6 @@ describe('AuthService', () => {
       sign: jest.fn().mockResolvedValue('impersonation.token'),
     };
 
-    const mailService = {
-      sendAccountExistsNotice: jest.fn().mockResolvedValue(true),
-    };
-
     const configService = {
       get: jest.fn().mockReturnValue(APP_URL),
     } as unknown as ConfigService<AppConfig, true>;
@@ -129,14 +124,12 @@ describe('AuthService', () => {
         supabase as unknown as SupabaseAdminService,
         provisioning as unknown as AccountProvisioningService,
         impersonationTokens as unknown as ImpersonationTokenService,
-        mailService as unknown as MailService,
         configService,
       ),
       usersService,
       supabase,
       provisioning,
       impersonationTokens,
-      mailService,
     };
   }
 
@@ -314,22 +307,25 @@ describe('AuthService', () => {
      * branches, or the *absence* of one becomes the tell for anybody who
      * can watch delivery.
      */
-    it('warns the holder of a confirmed address that someone tried to reuse it', async () => {
-      const { service, provisioning, mailService } = buildService();
+    it('mails the holder of a confirmed address a password reset', async () => {
+      const { service, provisioning, supabase } = buildService();
       provisioning.withAuthUser.mockRejectedValue(
         new EmailAlreadyRegisteredError(dto.email),
       );
 
       await service.register(dto);
 
-      expect(mailService.sendAccountExistsNotice).toHaveBeenCalledWith({
-        email: user.email,
-        name: user.name,
-      });
+      // The same message forgot-password would send that address, so a
+      // stranger triggering it gains nothing they couldn't already do.
+      expect(supabase.sendPasswordResetEmail).toHaveBeenCalledWith(
+        user.email,
+        `${APP_URL}/staff/reset-password`,
+      );
+      expect(supabase.resendConfirmationEmail).not.toHaveBeenCalled();
     });
 
     it('re-sends the confirmation link when the existing account never confirmed', async () => {
-      const { service, provisioning, supabase, mailService } = buildService({
+      const { service, provisioning, supabase } = buildService({
         foundByEmail: { ...user, emailVerifiedAt: null },
       });
       provisioning.withAuthUser.mockRejectedValue(
@@ -341,7 +337,7 @@ describe('AuthService', () => {
       // For an unconfirmed account, re-sending really is the helpful
       // answer — so it gets a link rather than a warning.
       expect(supabase.resendConfirmationEmail).toHaveBeenCalled();
-      expect(mailService.sendAccountExistsNotice).not.toHaveBeenCalled();
+      expect(supabase.sendPasswordResetEmail).not.toHaveBeenCalled();
     });
 
     it('does not swallow a failure that is not a duplicate', async () => {

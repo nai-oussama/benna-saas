@@ -1,5 +1,4 @@
 import { Module } from '@nestjs/common';
-import { MailModule } from '../mail/mail.module';
 import { UsersModule } from '../users/users.module';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
@@ -25,7 +24,7 @@ import { SupabaseModule } from './supabase/supabase.module';
  * everything it does needs AuthService.
  */
 @Module({
-  imports: [UsersModule, MailModule, SupabaseModule],
+  imports: [UsersModule, SupabaseModule],
   controllers: [AuthController, StaffCredentialsController],
   providers: [
     AuthService,

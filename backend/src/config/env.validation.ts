@@ -219,16 +219,10 @@ export const envValidationSchema = Joi.object({
         'REALTIME_CHANNEL_SECRET must differ from the other secrets.',
     }),
 
-  // Transactional email (Resend): the verification link sent on sign-up
-  // and the password-reset link. Deliberately all optional — an install
-  // with no key still boots and still runs both flows, with MailService
-  // logging each message and its link instead of sending it. That keeps
-  // local dev free of an email account, and means a revoked key degrades
-  // to "links have to be read out of the server log", not a dead API.
-  RESEND_API_KEY: Joi.string().optional(),
-  // Must be a domain verified in Resend before real delivery works;
-  // resend.dev's shared sender only reaches the account's own address.
-  MAIL_FROM: Joi.string().default('Benna <onboarding@resend.dev>'),
+  // Email is sent by Supabase Auth alone (confirmation and password
+  // reset), through the SMTP server configured in the Supabase dashboard
+  // — nothing here holds a mail credential.
+  //
   // The frontend's public origin — emailed links are pages a person
   // opens, not API routes. Same value as CORS_ORIGIN in a normal
   // deployment, kept separate because CORS_ORIGIN may list several.
