@@ -159,7 +159,9 @@ than a cross-site cookie that Safari would drop.
 reset); the API holds no mail credential. Supabase's built-in sender only
 reaches your Supabase team's own addresses, a few an hour, so production
 needs a custom SMTP server under Dashboard > Authentication > Emails > SMTP
-Settings, with a sender on a domain you control. In Authentication > URL
+Settings. Without a domain of your own, Brevo (verify a single sender
+address, 300 emails/day free) or Gmail with an App Password both work; with
+one, any SMTP provider can send from it. In Authentication > URL
 Configuration, set the Site URL to the frontend and allow
 `https://benna-web.vercel.app/**` as a redirect URL.
 
