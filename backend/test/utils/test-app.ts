@@ -10,6 +10,7 @@ import { ThrottlerStorage } from '@nestjs/throttler';
 import cookieParser from 'cookie-parser';
 import { App } from 'supertest/types';
 import { AppModule } from '../../src/app.module';
+import { SupabaseAdminService } from '../../src/auth/supabase/supabase-admin.service';
 import { AppConfig } from '../../src/config/configuration';
 
 export interface CreateTestAppOptions {
@@ -90,5 +91,15 @@ export async function createTestApp(
   app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
 
   await app.init();
+
+  // No suite sends real mail. Registration now mails a confirmation
+  // link for every signup, and e2e addresses are made up: through a
+  // real SMTP relay each one would bounce, spend the hourly budget and
+  // dent the sender's reputation. Suites that count a send re-spy the
+  // same method (see reset-mail-spy.ts) and get this stub back.
+  const supabase = app.get(SupabaseAdminService);
+  jest.spyOn(supabase, 'resendConfirmationEmail').mockResolvedValue(true);
+  jest.spyOn(supabase, 'sendPasswordResetEmail').mockResolvedValue(true);
+
   return app;
 }

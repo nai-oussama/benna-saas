@@ -278,6 +278,20 @@ describe('AuthService', () => {
       });
     });
 
+    // admin.createUser mails nothing, so without this the very first
+    // signup would never receive its confirmation link.
+    it('mails the confirmation link for a new account', async () => {
+      const { service, supabase } = buildService();
+
+      await service.register(dto);
+
+      expect(supabase.resendConfirmationEmail).toHaveBeenCalledWith(
+        dto.email,
+        `${APP_URL}/staff/verify-email`,
+      );
+      expect(supabase.sendPasswordResetEmail).not.toHaveBeenCalled();
+    });
+
     /**
      * Registration is the one write a stranger can reach, so a duplicate
      * must be answered exactly as a success — otherwise the response is

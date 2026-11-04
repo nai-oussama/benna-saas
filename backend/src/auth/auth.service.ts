@@ -232,6 +232,12 @@ export class AuthService {
         (authUserId) =>
           this.usersService.registerRestaurantOwner(dto, authUserId),
       );
+
+      // The admin API that created the identity sends no mail of its
+      // own — unlike a client-side signUp — so the confirmation link
+      // has to be asked for explicitly, or a new owner waits on an email
+      // that never comes.
+      await this.resendVerification(dto.email);
     } catch (error) {
       if (
         !(error instanceof EmailAlreadyRegisteredError) &&
